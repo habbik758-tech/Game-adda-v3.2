@@ -1,0 +1,315 @@
+import { useCallback, useEffect, useState } from 'react';
+import { createInitialMatches } from '../data/tournaments';
+import type {
+  DepositRequest,
+  TournamentMatch,
+  UserProfile,
+  WalletTransaction,
+} from '../types';
+
+interface ServerStatePayload {
+  user: UserProfile;
+  depositCoins: number;
+  winningCoins: number;
+  joinedIds: Record<string, boolean>;
+  joinedPositions: Record<string, number>;
+  extraSlots: Record<string, number>;
+  transactions: WalletTransaction[];
+  depositRequests: DepositRequest[];
+  matches: TournamentMatch[];
+}
+
+export function useBattleZoneState() {
+  // Session token is held strictly in JS/React memory (never localStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [depositCoins, setDepositCoins] = useState(0);
+  const [winningCoins, setWinningCoins] = useState(0);
+  const [joinedIds, setJoinedIds] = useState<Record<string, boolean>>({});
+  const [joinedPositions, setJoinedPositions] = useState<Record<string, number>>({});
+  const [extraSlots, setExtraSlots] = useState<Record<string, number>>({});
+  const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [depositRequests, setDepositRequests] = useState<DepositRequest[]>([]);
+  const [matches, setMatches] = useState<TournamentMatch[]>(() => createInitialMatches());
+  const [toast, setToast] = useState('');
+
+  const applyServerState = useCallback((payload: ServerStatePayload) => {
+    setUser(payload.user);
+    setDepositCoins(Math.max(0, payload.depositCoins || 0));
+    setWinningCoins(Math.max(0, payload.winningCoins || 0));
+    setJoinedIds(payload.joinedIds || {});
+    setJoinedPositions(payload.joinedPositions || {});
+    setExtraSlots(payload.extraSlots || {});
+    setTransactions(Array.isArray(payload.transactions) ? payload.transactions : []);
+    setDepositRequests(Array.isArray(payload.depositRequests) ? payload.depositRequests : []);
+    if (Array.isArray(payload.matches)) {
+      setMatches(payload.matches);
+    }
+  }, []);
+
+  const clearSession = useCallback(() => {
+    setSessionToken(null);
+    setUser(null);
+    setDepositCoins(0);
+    setWinningCoins(0);
+    setJoinedIds({});
+    setJoinedPositions({});
+    setExtraSlots({});
+    setTransactions([]);
+    setDepositRequests([]);
+    setMatches(createInitialMatches());
+  }, []);
+
+  const refreshState = useCallback(
+    async (tokenOverride?: string) => {
+      const token = tokenOverride ?? sessionToken;
+      if (!token) return;
+      try {
+        const res = await fetch('/api/state', {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          clearSession();
+          setToast('Session expired. Please log in again.');
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as ServerStatePayload;
+        applyServerState(data);
+      } catch {
+        // Keep current view if transient network error occurs
+      }
+    },
+    [sessionToken, applyServerState, clearSession]
+  );
+
+  // Refresh authoritative server state periodically while active
+
+  useEffect(() => {
+    if (!sessionToken) return;
+    void refreshState(sessionToken);
+    const syncTimer = window.setInterval(() => {
+      void refreshState(sessionToken);
+    }, 15_000);
+    const onFocus = () => void refreshState(sessionToken);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshState(sessionToken);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(syncTimer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [sessionToken, refreshState]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(''), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const totalCoins = depositCoins + winningCoins;
+
+  const getFilledSlots = useCallback(
+    (match: TournamentMatch) => match.filled + (extraSlots[match.id] || 0),
+    [extraSlots]
+  );
+
+  const login = useCallback(
+    (profile: UserProfile, token: string) => {
+      setSessionToken(token);
+      setUser(profile);
+      void refreshState(token);
+    },
+    [refreshState]
+  );
+
+  const logout = useCallback(() => {
+    const token = sessionToken;
+    clearSession();
+    if (token) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  }, [sessionToken, clearSession]);
+
+  const updateProfile = useCallback(
+    async (
+      ign: string,
+      uid: string,
+      gameName: string,
+      wa: string,
+      phone: string,
+      username?: string
+    ): Promise<string | null> => {
+      if (!sessionToken) return 'Please log in again.';
+      try {
+        const res = await fetch('/api/profile', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ ign, uid, gameName, wa, phone, username }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          state?: ServerStatePayload;
+        };
+        if (res.status === 401) {
+          clearSession();
+          return 'Session expired. Please log in again.';
+        }
+        if (!res.ok || !data.state) {
+          return data.error || 'Could not save profile.';
+        }
+        applyServerState(data.state);
+        setToast('Profile save ho gayi.');
+        return null;
+      } catch {
+        return 'Unable to reach server. Please try again.';
+      }
+    },
+    [sessionToken, applyServerState, clearSession]
+  );
+
+  const joinMatch = useCallback(
+    async (
+      match: TournamentMatch,
+      position?: number
+    ): Promise<{ ok: boolean; err?: string }> => {
+      if (!sessionToken) return { ok: false, err: 'Please log in again.' };
+      try {
+        const res = await fetch('/api/matches/join', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ matchId: match.id, position }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          state?: ServerStatePayload;
+        };
+        if (res.status === 401) {
+          clearSession();
+          return { ok: false, err: 'Session expired. Please log in again.' };
+        }
+        if (!res.ok || !data.state) {
+          return { ok: false, err: data.error || 'Could not join match.' };
+        }
+        applyServerState(data.state);
+        setToast(
+          typeof position === 'number'
+            ? `Position #${position} booked! "My Matches" me dekhein.`
+            : 'Join ho gaya! "My Matches" me dekhein.'
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, err: 'Unable to reach server. Please try again.' };
+      }
+    },
+    [sessionToken, applyServerState, clearSession]
+  );
+
+  const submitDepositRequest = useCallback(
+    async (
+      coinsAmount: number,
+      payMethod: 'GPay' | 'PhonePe' | 'FamPay',
+      utr: string
+    ): Promise<{ ok: boolean; err?: string }> => {
+      if (!sessionToken) return { ok: false, err: 'Please log in again.' };
+      try {
+        const res = await fetch('/api/deposits', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ amount: coinsAmount, payMethod, utr }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          state?: ServerStatePayload;
+        };
+        if (res.status === 401) {
+          clearSession();
+          return { ok: false, err: 'Session expired. Please log in again.' };
+        }
+        if (!res.ok || !data.state) {
+          return { ok: false, err: data.error || 'Could not submit deposit request.' };
+        }
+        applyServerState(data.state);
+        setToast('UTR request Admin Panel me bhej di gayi. Verify hone par Coins add honge.');
+        return { ok: true };
+      } catch {
+        return { ok: false, err: 'Unable to reach server. Please try again.' };
+      }
+    },
+    [sessionToken, applyServerState, clearSession]
+  );
+
+  const redeemCoins = useCallback(
+    async (amountStr: string, via: string, upi: string): Promise<string | null> => {
+      if (!sessionToken) return 'Please log in again.';
+      try {
+        const res = await fetch('/api/withdrawals', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ amount: amountStr, via, upi }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          state?: ServerStatePayload;
+        };
+        if (res.status === 401) {
+          clearSession();
+          return 'Session expired. Please log in again.';
+        }
+        if (!res.ok || !data.state) {
+          return data.error || 'Could not submit withdrawal request.';
+        }
+        applyServerState(data.state);
+        const amount = Number(amountStr) || 0;
+        setToast(`₹${amount.toLocaleString('en-IN')} withdrawal request bhej di gayi.`);
+        return null;
+      } catch {
+        return 'Unable to reach server. Please try again.';
+      }
+    },
+    [sessionToken, applyServerState, clearSession]
+  );
+
+  return {
+    user,
+    coins: totalCoins,
+    depositCoins,
+    winningCoins,
+    joinedIds,
+    joinedPositions,
+    transactions,
+    depositRequests,
+    matches,
+    toast,
+    setToast,
+    refreshState,
+    getFilledSlots,
+    login,
+    logout,
+    updateProfile,
+    joinMatch,
+    submitDepositRequest,
+    redeemCoins,
+  };
+}

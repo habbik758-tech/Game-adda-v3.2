@@ -1,0 +1,6 @@
+{
+  "name": "BattleZone",
+  "description": "Free Fire esports tournament user panel with match lobbies, live room credentials, Battle Coins wallet, and leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
