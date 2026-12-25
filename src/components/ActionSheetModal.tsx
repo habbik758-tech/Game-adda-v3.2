@@ -9,6 +9,7 @@ import {
   Clock,
   ExternalLink,
   Gift,
+  Loader2,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -24,6 +25,7 @@ import {
 import type { ActiveModal, TournamentMatch, UserProfile } from '../types';
 import { BrandMark } from './BrandMark';
 import { CoinIcon } from './CoinIcon';
+import { JoinConfirmedOverlay } from './JoinConfirmedOverlay';
 import { PaymentConfirmedOverlay } from './PaymentConfirmedOverlay';
 import { QrPaymentStep } from './QrPaymentStep';
 import { SwipeToConfirmPayment } from './SwipeToConfirmPayment';
@@ -100,6 +102,11 @@ export function ActionSheetModal({
   const [wa, setWa] = useState(user.wa);
   const [phone, setPhone] = useState(user.phone);
   const [selectedPosition, setSelectedPosition] = useState<number | null>(null);
+  const [isJoining, setIsJoining] = useState(false);
+  const [joinedConfirmation, setJoinedConfirmation] = useState<{
+    match: TournamentMatch;
+    position: number;
+  } | null>(null);
   const [payMethod, setPayMethod] = useState<'GPay' | 'PhonePe' | 'FamPay'>('GPay');
   const [showQr, setShowQr] = useState(false);
   const [confirmingReceipt, setConfirmingReceipt] = useState<
@@ -129,6 +136,8 @@ export function ActionSheetModal({
     setVia('UPI');
     setUpi('');
     setSelectedPosition(null);
+    setIsJoining(false);
+    setJoinedConfirmation(null);
     setPayMethod('GPay');
     setShowQr(false);
     setConfirmingReceipt(null);
@@ -144,13 +153,13 @@ export function ActionSheetModal({
   }, [modal, user.ign, user.uid, user.gameName, user.wa, user.phone]);
 
   useEffect(() => {
-    if (!modal || confirmingReceipt) return;
+    if (!modal || confirmingReceipt || joinedConfirmation) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [modal, confirmingReceipt, onClose]);
+  }, [modal, confirmingReceipt, joinedConfirmation, onClose]);
 
   const joinMatchObj = modal?.type === 'join' ? modal.match : null;
   const filledCount = joinMatchObj ? getFilledSlots(joinMatchObj) : 0;
@@ -171,16 +180,24 @@ export function ActionSheetModal({
     const allSlots = Array.from({ length: match.slots }, (_, idx) => idx + 1);
 
     const handleConfirmJoin = async () => {
+      if (isJoining) return;
       if (selectedPosition === null) {
         setErr('Pehle apni Match Position select karein.');
         return;
       }
+      setErr('');
+      setIsJoining(true);
       const res = await onJoinMatch(match, selectedPosition);
-      if (res.ok) onClose();
-      else if (res.err) setErr(res.err);
+      setIsJoining(false);
+      if (res.ok) {
+        setJoinedConfirmation({ match, position: selectedPosition });
+      } else if (res.err) {
+        setErr(res.err);
+      }
     };
 
     return (
+      <>
       <div
         className="fixed inset-0 z-50 bg-[#050507] text-white flex flex-col"
         role="dialog"
@@ -345,16 +362,39 @@ export function ActionSheetModal({
 
             <button
               type="button"
+              disabled={isJoining}
               onClick={handleConfirmJoin}
-              className="w-full min-h-[48px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] active:scale-[0.99] text-white font-extrabold tracking-wider uppercase text-sm transition-all cursor-pointer shadow-[0_0_24px_rgba(147,51,234,0.45)]"
+              className="w-full min-h-[48px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] active:scale-[0.99] disabled:opacity-80 disabled:cursor-wait text-white font-extrabold tracking-wider uppercase text-sm transition-all cursor-pointer shadow-[0_0_24px_rgba(147,51,234,0.45)] inline-flex items-center justify-center gap-2"
             >
-              {selectedPosition
-                ? `JOIN NOW · POSITION #${selectedPosition} · ${entry.toLocaleString('en-IN')} COINS`
-                : 'JOIN NOW'}
+              {isJoining ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  <span>CONFIRMING SLOT...</span>
+                </>
+              ) : selectedPosition ? (
+                `JOIN NOW · POSITION #${selectedPosition} · ${entry.toLocaleString('en-IN')} COINS`
+              ) : (
+                'JOIN NOW'
+              )}
             </button>
           </div>
         </footer>
       </div>
+
+      <AnimatePresence>
+        {joinedConfirmation && (
+          <JoinConfirmedOverlay
+            key={`join-confirmed-${joinedConfirmation.match.id}-${joinedConfirmation.position}`}
+            match={joinedConfirmation.match}
+            position={joinedConfirmation.position}
+            onDone={() => {
+              setJoinedConfirmation(null);
+              onClose();
+            }}
+          />
+        )}
+      </AnimatePresence>
+      </>
     );
   }
 

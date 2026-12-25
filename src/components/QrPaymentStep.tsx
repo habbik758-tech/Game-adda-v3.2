@@ -315,8 +315,13 @@ export function QrPaymentStep({
         >
           <input
             id="deposit-utr"
+            name="utr-reference-number"
             type="text"
             inputMode="numeric"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             maxLength={12}
             value={utr}
             onChange={(e) => {
@@ -324,7 +329,7 @@ export function QrPaymentStep({
               if (utrErr) setUtrErr('');
             }}
             placeholder="Paste or enter 12-digit UTR"
-            className="w-full min-h-[46px] bg-transparent text-sm font-bold text-white placeholder:text-[#A49EBD]/75 placeholder:font-[family-name:var(--font-sans)] placeholder:font-medium placeholder:tracking-normal font-[family-name:var(--font-mono)] tracking-wider tabular-nums focus:outline-none"
+            className="w-full min-h-[46px] appearance-none bg-[#07060B] focus:bg-[#07060B] text-sm font-bold text-white caret-[#C084FC] selection:bg-[#9333EA]/40 selection:text-white placeholder:text-[#A49EBD]/75 placeholder:font-[family-name:var(--font-sans)] placeholder:font-medium placeholder:tracking-normal font-[family-name:var(--font-mono)] tracking-wider tabular-nums focus:outline-none focus-visible:outline-none"
           />
           {isUtrReady && (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />

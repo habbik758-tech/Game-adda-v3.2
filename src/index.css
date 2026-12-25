@@ -52,6 +52,20 @@
     outline: 2px solid #a855f7;
     outline-offset: 2px;
   }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active,
+  textarea:-webkit-autofill,
+  textarea:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px #07060b inset !important;
+    box-shadow: 0 0 0 1000px #07060b inset !important;
+    -webkit-text-fill-color: #ffffff !important;
+    caret-color: #ffffff;
+    background-color: #07060b !important;
+    transition: background-color 99999s ease-in-out 0s;
+  }
 }
 
 @keyframes swipe-chevron-flow {
