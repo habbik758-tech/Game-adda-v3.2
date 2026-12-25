@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Hash,
   ShieldCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -296,15 +295,24 @@ export function QrPaymentStep({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-xs">
           <label htmlFor="deposit-utr" className="font-semibold text-[#A49EBD]">
-            Enter 12-Digit UTR / Ref No.
+            12-Digit UTR / Ref No.
           </label>
-          <span className="font-[family-name:var(--font-mono)] text-[11px] text-[#A49EBD] tabular-nums">
+          <span
+            className={`font-[family-name:var(--font-mono)] text-[11px] tabular-nums transition-colors ${
+              isUtrReady ? 'text-emerald-400 font-bold' : 'text-[#A49EBD]'
+            }`}
+          >
             {utr.length}/12
           </span>
         </div>
 
-        <div className="flex items-center bg-[#07060B] border border-[#261C3B] focus-within:border-[#A855F7] rounded-xl px-3.5 transition-colors">
-          <Hash className="w-4 h-4 text-[#C084FC] mr-2 shrink-0" aria-hidden="true" />
+        <div
+          className={`flex items-center gap-2 bg-[#07060B] border rounded-xl px-3.5 transition-colors ${
+            isUtrReady
+              ? 'border-emerald-500/55 focus-within:border-emerald-400'
+              : 'border-[#261C3B] focus-within:border-[#A855F7]'
+          }`}
+        >
           <input
             id="deposit-utr"
             type="text"
@@ -315,11 +323,11 @@ export function QrPaymentStep({
               setUtr(e.target.value.replace(/\D/g, '').slice(0, 12));
               if (utrErr) setUtrErr('');
             }}
-            placeholder="412890345612"
-            className="w-full min-h-[46px] bg-transparent text-sm font-bold text-white placeholder-[#A49EBD]/45 font-[family-name:var(--font-mono)] tracking-wider tabular-nums focus:outline-none"
+            placeholder="Paste or enter 12-digit UTR"
+            className="w-full min-h-[46px] bg-transparent text-sm font-bold text-white placeholder:text-[#A49EBD]/75 placeholder:font-[family-name:var(--font-sans)] placeholder:font-medium placeholder:tracking-normal font-[family-name:var(--font-mono)] tracking-wider tabular-nums focus:outline-none"
           />
-          {utr.length === 12 && (
-            <CheckCircle2 className="w-4 h-4 text-[#C084FC] shrink-0" aria-hidden="true" />
+          {isUtrReady && (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
           )}
         </div>
       </div>
