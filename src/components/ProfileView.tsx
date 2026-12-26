@@ -8,6 +8,7 @@ import {
   Gamepad2,
   Headphones,
   IdCard,
+  Image as ImageIcon,
   Info,
   LogOut,
   Phone,
@@ -20,6 +21,7 @@ import {
   isSupportedAvatarFile,
   saveStoredAvatar,
 } from '../utils/avatar';
+import { BannersGalleryModal } from './BannersGalleryModal';
 import { LegalPage, type LegalPageType } from './LegalPage';
 
 interface ProfileViewProps {
@@ -75,6 +77,7 @@ export function ProfileView({
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState('');
   const [legalModal, setLegalModal] = useState<LegalPageType | null>(null);
+  const [bannersOpen, setBannersOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -199,6 +202,7 @@ export function ProfileView({
                 <img
                   src={avatarUrl}
                   alt={user.ign}
+                  decoding="async"
                   className="w-full h-full rounded-full object-cover"
                 />
               ) : (
@@ -477,6 +481,18 @@ export function ProfileView({
 
           <button
             type="button"
+            onClick={() => setBannersOpen(true)}
+            className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07060B] border border-[#261C3B] hover:border-[#A855F7]/70 text-white font-bold text-sm flex items-center justify-between transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-[#C084FC]" aria-hidden="true" />
+              <span>Match Banners</span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-[#A49EBD]" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenReportBug}
             className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07060B] border border-[#261C3B] hover:border-[#A855F7]/70 text-white font-bold text-sm flex items-center justify-between transition-colors cursor-pointer"
           >
@@ -505,6 +521,10 @@ export function ProfileView({
           onBack={() => setLegalModal(null)}
           onSwitchPage={setLegalModal}
         />
+      )}
+
+      {bannersOpen && (
+        <BannersGalleryModal onBack={() => setBannersOpen(false)} />
       )}
     </section>
   );

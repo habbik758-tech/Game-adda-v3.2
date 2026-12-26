@@ -354,9 +354,6 @@ function createServerMatches(now: number = Date.now()): ServerMatch[] {
       filled: 48,
       winner: 'Team VIPER',
       kills: 17,
-      userRank: 4,
-      userKills: 0,
-      userWonCoins: 0,
     },
     {
       id: 'm7',
@@ -474,30 +471,47 @@ function ensureServerUpcomingMatches(now: number) {
   }
 }
 
+function createFreshWallet(): UserWalletState {
+  return {
+    depositCoins: 0,
+    winningCoins: 0,
+    joinedIds: {},
+    joinedPositions: {},
+    transactions: [],
+    depositRequests: [],
+  };
+}
+
+function seedDemoWallet(phone: string): UserWalletState {
+  const nowMs = Date.now();
+  const wallet: UserWalletState = {
+    depositCoins: 10000,
+    winningCoins: 0,
+    joinedIds: { m6: true },
+    joinedPositions: { m6: 24 },
+    transactions: [
+      {
+        id: `tx-credit-${nowMs}`,
+        kind: 'Credit',
+        text: 'Deposit Coins Added',
+        amt: '+10,000 Coins',
+        status: 'Success',
+        createdAt: nowMs,
+        coinBucket: 'Deposit',
+        amountCoins: 10000,
+        ownerPhone: phone,
+      },
+    ],
+    depositRequests: [],
+  };
+  userWallets.set(phone, wallet);
+  return wallet;
+}
+
 function getOrCreateWallet(phone: string): UserWalletState {
   let wallet = userWallets.get(phone);
   if (!wallet) {
-    const nowMs = Date.now();
-    wallet = {
-      depositCoins: 10000,
-      winningCoins: 0,
-      joinedIds: { m6: true },
-      joinedPositions: { m6: 24 },
-      transactions: [
-        {
-          id: `tx-credit-${nowMs}`,
-          kind: 'Credit',
-          text: 'Deposit Coins Added',
-          amt: '+10,000 Coins',
-          status: 'Success',
-          createdAt: nowMs,
-          coinBucket: 'Deposit',
-          amountCoins: 10000,
-          ownerPhone: phone,
-        },
-      ],
-      depositRequests: [],
-    };
+    wallet = createFreshWallet();
     userWallets.set(phone, wallet);
   }
   return wallet;
@@ -506,7 +520,9 @@ function getOrCreateWallet(phone: string): UserWalletState {
 const ROOM_UNLOCK_WINDOW_MS = 10 * MINUTE_MS;
 const MATCH_DURATION_MS = 15 * MINUTE_MS;
 
-function sanitizeMatchesForUser(wallet: UserWalletState): ServerMatch[] {
+const DEMO_PHONE = '9999900000';
+
+function sanitizeMatchesForUser(wallet: UserWalletState, phone: string): ServerMatch[] {
   const now = Date.now();
   ensureServerUpcomingMatches(now);
   return serverMatches.map((m) => {
@@ -517,7 +533,25 @@ function sanitizeMatchesForUser(wallet: UserWalletState): ServerMatch[] {
       now >= m.at - ROOM_UNLOCK_WINDOW_MS &&
       now < m.at + MATCH_DURATION_MS;
     if (isRoomUnlocked) return { ...m };
-    const { room: _room, pass: _pass, ...publicMatch } = m;
+    const {
+      room: _room,
+      pass: _pass,
+      userRank,
+      userKills,
+      userWonCoins,
+      ...publicMatch
+    } = m;
+    if (isJoined && phone === DEMO_PHONE && m.id === 'm6') {
+      return {
+        ...publicMatch,
+        userRank: userRank ?? 4,
+        userKills: userKills ?? 0,
+        userWonCoins: userWonCoins ?? 0,
+      };
+    }
+    if (isJoined && (userRank !== undefined || userKills !== undefined || userWonCoins !== undefined)) {
+      return { ...publicMatch, userRank, userKills, userWonCoins };
+    }
     return publicMatch;
   });
 }
@@ -525,10 +559,11 @@ function sanitizeMatchesForUser(wallet: UserWalletState): ServerMatch[] {
 function buildUserStatePayload(phone: string) {
   const user = registrations.get(phone) ?? {
     phone,
-    ign: 'DemoPlayer',
-    uid: '2847561930',
-    gameName: 'DemoPlayer',
+    ign: 'Player',
+    uid: '',
+    gameName: 'Player',
     wa: phone,
+    createdAt: Date.now(),
   };
   const wallet = getOrCreateWallet(phone);
   return {
@@ -540,7 +575,7 @@ function buildUserStatePayload(phone: string) {
     extraSlots: { ...extraSlots },
     transactions: wallet.transactions.map(({ ownerPhone: _o, amountCoins: _a, ...tx }) => tx),
     depositRequests: wallet.depositRequests.map(({ ownerPhone: _o, ...r }) => r),
-    matches: sanitizeMatchesForUser(wallet),
+    matches: sanitizeMatchesForUser(wallet, phone),
   };
 }
 
@@ -1095,9 +1130,10 @@ async function startServer() {
         otpStore.delete(phone);
         return res.status(503).json({ error: 'SMS OTP service is temporarily unavailable. Please try again later.' });
       }
-      console.info(`[OTP] SMS provider not configured — OTP generated for ${maskPhone(phone)} (never sent in API response).`);
+      console.info(`[OTP] SMS provider not configured — demo preview OTP generated for ${maskPhone(phone)}.`);
     }
 
+    const exposeDemoOtp = !isProd && !smsResult.smsConfigured;
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       ok: true,
@@ -1105,6 +1141,7 @@ async function startServer() {
       resendInSec: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
       maxAttempts: OTP_MAX_ATTEMPTS,
       smsConfigured: smsResult.smsConfigured,
+      ...(exposeDemoOtp ? { demoOtp: otp } : {}),
     });
   });
 
@@ -1214,10 +1251,16 @@ async function startServer() {
       };
       registrations.set(phone, newUser);
       registeredUids.set(record.uid, phone);
-      getOrCreateWallet(phone);
+      userWallets.set(phone, createFreshWallet());
       const sessionToken = issueSession(userSessions, phone, 'user', USER_SESSION_TTL_MS);
       res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).json({ ok: true, user: newUser, sessionToken });
+      return res.status(200).json({
+        ok: true,
+        isNewAccount: true,
+        user: newUser,
+        sessionToken,
+        state: buildUserStatePayload(phone),
+      });
     }
 
     const existingUser = registrations.get(phone);
@@ -1235,7 +1278,13 @@ async function startServer() {
     getOrCreateWallet(phone);
     const sessionToken = issueSession(userSessions, phone, 'user', USER_SESSION_TTL_MS);
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).json({ ok: true, user: registrations.get(phone)!, sessionToken });
+    return res.status(200).json({
+      ok: true,
+      isNewAccount: false,
+      user: registrations.get(phone)!,
+      sessionToken,
+      state: buildUserStatePayload(phone),
+    });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -1256,7 +1305,7 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many demo login attempts. Please wait a few minutes.' });
     }
 
-    const demoPhone = '9999900000';
+    const demoPhone = DEMO_PHONE;
     if (!registrations.has(demoPhone)) {
       registrations.set(demoPhone, {
         phone: demoPhone,
@@ -1268,13 +1317,17 @@ async function startServer() {
       });
       registeredUids.set('2847561930', demoPhone);
     }
-    getOrCreateWallet(demoPhone);
+    if (!userWallets.has(demoPhone)) {
+      seedDemoWallet(demoPhone);
+    }
     const sessionToken = issueSession(userSessions, demoPhone, 'user', USER_SESSION_TTL_MS);
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       ok: true,
+      isNewAccount: false,
       user: registrations.get(demoPhone)!,
       sessionToken,
+      state: buildUserStatePayload(demoPhone),
     });
   });
 

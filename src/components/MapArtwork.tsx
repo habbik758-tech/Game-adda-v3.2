@@ -1,16 +1,33 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Crosshair } from 'lucide-react';
-import alpineMapImg from '../assets/images/map_alpine_1797267804513.jpg';
-import bermudaMapImg from '../assets/images/map_bermuda_1797267802913.jpg';
-import kalahariMapImg from '../assets/images/map_kalahari_1797267804094.jpg';
-import purgatoryMapImg from '../assets/images/map_purgatory_1797267804694.jpg';
+import alpineMapImg from '../assets/images/map_alpine_1797267804513.webp';
+import bermudaMapImg from '../assets/images/map_bermuda_1797267802913.webp';
+import kalahariMapImg from '../assets/images/map_kalahari_1797267804094.webp';
+import nexterraMapImg from '../assets/images/map_nexterra_1798258718466.webp';
+import purgatoryMapImg from '../assets/images/map_purgatory_1797267804694.webp';
 
 const MAP_IMAGE_URLS: Record<string, string> = {
   Bermuda: bermudaMapImg,
   Purgatory: purgatoryMapImg,
   Kalahari: kalahariMapImg,
   Alpine: alpineMapImg,
+  Nexterra: nexterraMapImg,
 };
+
+let preloaded = false;
+
+export function preloadMapArtwork(): void {
+  if (preloaded || typeof window === 'undefined') return;
+  preloaded = true;
+  Object.values(MAP_IMAGE_URLS).forEach((url) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+  });
+}
 
 const MAP_GRADIENTS: Record<string, string> = {
   Bermuda: 'from-[#1B1230] via-[#0D0B14] to-[#050507]',
@@ -34,6 +51,10 @@ export const MapArtwork = memo(function MapArtwork({
   const [failed, setFailed] = useState(false);
   const src = MAP_IMAGE_URLS[mapName];
   const fallbackGradient = MAP_GRADIENTS[mapName] ?? 'from-[#1D1333] via-[#0D0B14] to-[#050507]';
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -66,6 +87,7 @@ export const MapArtwork = memo(function MapArtwork({
         alt={alt}
         loading="eager"
         decoding="async"
+        fetchPriority="high"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className="w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"

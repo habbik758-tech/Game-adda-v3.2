@@ -74,33 +74,31 @@ export const MyMatchesView = memo(function MyMatchesView({
           </p>
         </div>
 
-        {myMatches.length > 0 && (
-          <div
-            role="tablist"
-            aria-label="Filter contested matches"
-            className="inline-flex p-1 bg-[#0D0B14] border border-[#261C3B] rounded-xl self-start"
-          >
-            {FILTER_TABS.map((tab) => {
-              const active = filter === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(tab)}
-                  className={`min-h-[40px] px-4 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[#9333EA] text-white shadow-[0_0_16px_rgba(147,51,234,0.35)]'
-                      : 'text-[#A49EBD] hover:text-white'
-                  }`}
-                >
-                  {tab}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <div
+          role="tablist"
+          aria-label="Filter contested matches"
+          className="inline-flex p-1 bg-[#0D0B14] border border-[#261C3B] rounded-xl self-start"
+        >
+          {FILTER_TABS.map((tab) => {
+            const active = filter === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(tab)}
+                className={`min-h-[40px] px-4 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[#9333EA] text-white shadow-[0_0_16px_rgba(147,51,234,0.35)]'
+                    : 'text-[#A49EBD] hover:text-white'
+                }`}
+              >
+                {tab}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {myMatches.length === 0 ? (

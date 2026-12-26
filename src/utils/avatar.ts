@@ -19,6 +19,14 @@ export function saveStoredAvatar(phone: string, dataUrl: string): boolean {
   }
 }
 
+export function removeStoredAvatar(phone: string): void {
+  try {
+    localStorage.removeItem(`ga_avatar_${phone}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function isSupportedAvatarFile(file: File): boolean {
   if (file.type === 'image/svg+xml') return false;
   return !file.type || file.type.startsWith('image/');

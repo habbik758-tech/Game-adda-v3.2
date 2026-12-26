@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import gamerAddaCoin from '../assets/images/gamer_adda_coin.jpg';
+import gamerAddaCoin from '../assets/images/gamer_adda_coin.webp';
 
 interface CoinIconProps {
   className?: string;

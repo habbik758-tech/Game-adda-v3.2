@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import type { ServerStatePayload } from '../hooks/useBattleZoneState';
 import type { UserProfile } from '../types';
 import { BotCheckWidget, type BotCheckPayload } from './BotCheckWidget';
 import { BRAND_LOGO_SRC } from './BrandMark';
@@ -19,7 +20,11 @@ import { CoinIcon } from './CoinIcon';
 import { LegalPage, type LegalPageType } from './LegalPage';
 
 interface AuthScreenProps {
-  onDone: (user: UserProfile, sessionToken: string) => void;
+  onDone: (
+    user: UserProfile,
+    sessionToken: string,
+    meta?: { isNewAccount?: boolean; state?: ServerStatePayload }
+  ) => void;
 }
 
 const ARENA_STEPS = [
@@ -86,6 +91,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
   const [expiresInSec, setExpiresInSec] = useState(0);
   const [resendInSec, setResendInSec] = useState(0);
   const [smsConfigured, setSmsConfigured] = useState(true);
+  const [demoOtp, setDemoOtp] = useState<string | null>(null);
   const [legalPage, setLegalPage] = useState<LegalPageType | null>(getLegalPageFromPath);
   const [legalModal, setLegalModal] = useState<LegalPageType | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -200,6 +206,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     setExpiresInSec(0);
     setResendInSec(0);
     setSmsConfigured(true);
+    setDemoOtp(null);
     setError('');
     resetChallenges();
   };
@@ -249,6 +256,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
         expiresInSec?: number;
         resendInSec?: number;
         smsConfigured?: boolean;
+        demoOtp?: string;
       };
       if (!res.ok) {
         if (typeof data.resendInSec === 'number') {
@@ -261,6 +269,11 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
       setExpiresInSec(data.expiresInSec ?? 180);
       setResendInSec(data.resendInSec ?? 45);
       setSmsConfigured(Boolean(data.smsConfigured));
+      setDemoOtp(
+        !data.smsConfigured && typeof data.demoOtp === 'string' && /^\d{4}$/.test(data.demoOtp)
+          ? data.demoOtp
+          : null
+      );
       setOtp('');
       setOtpSent(true);
       window.setTimeout(() => otpInputRef.current?.focus(), 60);
@@ -299,18 +312,25 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         locked?: boolean;
+        isNewAccount?: boolean;
         user?: UserProfile;
         sessionToken?: string;
+        state?: ServerStatePayload;
       };
       if (!res.ok || !data.user || !data.sessionToken) {
         setError(data.error || 'Incorrect OTP. Please try again.');
         if (data.locked) {
           setOtp('');
+          setDemoOtp(null);
           setExpiresInSec(0);
         }
         return;
       }
-      onDone(data.user, data.sessionToken);
+      setDemoOtp(null);
+      onDone(data.user, data.sessionToken, {
+        isNewAccount: Boolean(data.isNewAccount),
+        state: data.state,
+      });
     } catch {
       setError('Unable to reach server. Please try again.');
     } finally {
@@ -323,6 +343,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     setOtpSent(false);
     setOtp('');
     setSmsConfigured(true);
+    setDemoOtp(null);
     setError('');
     resetChallenges();
   };
@@ -346,14 +367,19 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
       });
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
+        isNewAccount?: boolean;
         user?: UserProfile;
         sessionToken?: string;
+        state?: ServerStatePayload;
       };
       if (!res.ok || !data.user || !data.sessionToken) {
         setError(data.error || 'Demo entry is currently unavailable.');
         return;
       }
-      onDone(data.user, data.sessionToken);
+      onDone(data.user, data.sessionToken, {
+        isNewAccount: false,
+        state: data.state,
+      });
     } catch {
       setError('Unable to reach server. Please try again.');
     } finally {
@@ -640,6 +666,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                         setOtpSent(false);
                         setOtp('');
                         setSmsConfigured(true);
+                        setDemoOtp(null);
                         setExpiresInSec(0);
                         setError('');
                         resetChallenges();
@@ -719,9 +746,21 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                   </div>
 
                   {!smsConfigured && (
-                    <p className="text-[11px] text-[#A49EBD] bg-[#07060B] border border-[#261C3B] rounded-lg px-3 py-1.5">
-                      SMS delivery is not connected on the server yet. OTP codes are never sent to the app UI or API response.
-                    </p>
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-[#A49EBD] bg-[#07060B] border border-[#261C3B] rounded-lg px-3 py-1.5">
+                        SMS delivery is not connected on the server yet. OTP codes are never sent to the app UI or API response.
+                      </p>
+                      {demoOtp && expiresInSec > 0 && (
+                        <div className="flex items-center justify-between gap-2 bg-[#9333EA]/15 border border-[#A855F7]/45 rounded-lg px-3 py-2">
+                          <span className="text-[11px] font-semibold text-[#D8B4FE]">
+                            Demo OTP:
+                          </span>
+                          <span className="font-[family-name:var(--font-mono)] text-sm font-bold tracking-[0.22em] text-white tabular-nums select-all">
+                            {demoOtp}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </motion.div>
               )}

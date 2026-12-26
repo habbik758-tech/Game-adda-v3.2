@@ -156,9 +156,6 @@ export function createInitialMatches(now: number = Date.now()): TournamentMatch[
       filled: 48,
       winner: 'Team VIPER',
       kills: 17,
-      userRank: 4,
-      userKills: 0,
-      userWonCoins: 0,
     },
     {
       id: 'm7',

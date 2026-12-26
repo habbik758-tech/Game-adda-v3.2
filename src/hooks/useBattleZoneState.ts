@@ -7,7 +7,7 @@ import type {
   WalletTransaction,
 } from '../types';
 
-interface ServerStatePayload {
+export interface ServerStatePayload {
   user: UserProfile;
   depositCoins: number;
   winningCoins: number;
@@ -121,12 +121,23 @@ export function useBattleZoneState() {
   );
 
   const login = useCallback(
-    (profile: UserProfile, token: string) => {
+    (profile: UserProfile, token: string, initialState?: ServerStatePayload) => {
+      if (initialState) {
+        applyServerState(initialState);
+      } else {
+        setDepositCoins(0);
+        setWinningCoins(0);
+        setJoinedIds({});
+        setJoinedPositions({});
+        setExtraSlots({});
+        setTransactions([]);
+        setDepositRequests([]);
+        setMatches(createInitialMatches());
+        setUser(profile);
+      }
       setSessionToken(token);
-      setUser(profile);
-      void refreshState(token);
     },
-    [refreshState]
+    [applyServerState]
   );
 
   const logout = useCallback(() => {

@@ -8,19 +8,21 @@ import {
 } from 'lucide-react';
 import { ActionSheetModal } from './components/ActionSheetModal';
 import { AuthScreen } from './components/AuthScreen';
+import { BannersGalleryModal } from './components/BannersGalleryModal';
 import { BrandMark } from './components/BrandMark';
 import { CoinIcon } from './components/CoinIcon';
 import { CustomerSupportView } from './components/CustomerSupportView';
 import { FloatingSupportButton } from './components/FloatingSupportButton';
 import { LegalPage, type LegalPageType } from './components/LegalPage';
+import { preloadMapArtwork } from './components/MapArtwork';
 import { MatchesView } from './components/MatchesView';
 import { MyMatchesView } from './components/MyMatchesView';
 import { ProfileView } from './components/ProfileView';
 import { RanksView } from './components/RanksView';
 import { WalletView } from './components/WalletView';
 import { DEFAULT_SUPPORT_CONFIG } from './data/tournaments';
-import { useBattleZoneState } from './hooks/useBattleZoneState';
-import { getStoredAvatar } from './utils/avatar';
+import { useBattleZoneState, type ServerStatePayload } from './hooks/useBattleZoneState';
+import { getStoredAvatar, removeStoredAvatar } from './utils/avatar';
 import type {
   ActiveModal,
   MatchMode,
@@ -70,6 +72,9 @@ export default function App() {
     if (window.location.pathname === '/privacy') return 'privacy';
     return null;
   });
+  const [bannersRoute, setBannersRoute] = useState<boolean>(
+    () => window.location.pathname === '/banners'
+  );
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
     user?.phone ? getStoredAvatar(user.phone) : null
   );
@@ -110,9 +115,19 @@ export default function App() {
       if (window.location.pathname === '/terms') setLegalRoute('terms');
       else if (window.location.pathname === '/privacy') setLegalRoute('privacy');
       else setLegalRoute(null);
+      setBannersRoute(window.location.pathname === '/banners');
     };
     window.addEventListener('popstate', syncLegalRoute);
     return () => window.removeEventListener('popstate', syncLegalRoute);
+  }, []);
+
+  useEffect(() => {
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(() => preloadMapArtwork(), { timeout: 1200 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = globalThis.setTimeout(preloadMapArtwork, 250);
+    return () => globalThis.clearTimeout(timer);
   }, []);
 
   const openSupport = useCallback(() => setSupportOpen(true), []);
@@ -128,15 +143,52 @@ export default function App() {
   );
   const openMyMatchesTab = useCallback(() => setActiveTab('My Matches'), []);
   const openMatchesTab = useCallback(() => setActiveTab('Matches'), []);
+  const resetUiView = useCallback(() => {
+    setActiveTab('Matches');
+    setStatusFilter('Upcoming');
+    setModeFilter('All');
+    setTxFilter('All');
+    setModal(null);
+    setSupportOpen(false);
+  }, []);
+  const handleAuthDone = useCallback(
+    (
+      profile: NonNullable<typeof user>,
+      token: string,
+      meta?: { isNewAccount?: boolean; state?: ServerStatePayload }
+    ) => {
+      resetUiView();
+      if (meta?.isNewAccount) {
+        removeStoredAvatar(profile.phone);
+        setAvatarUrl(null);
+      } else {
+        setAvatarUrl(getStoredAvatar(profile.phone));
+      }
+      login(profile, token, meta?.state);
+    },
+    [login, resetUiView]
+  );
   const handleLogout = useCallback(() => {
     logout();
-    setActiveTab('Matches');
-  }, [logout]);
+    resetUiView();
+    setAvatarUrl(null);
+  }, [logout, resetUiView]);
+
+  if (bannersRoute) {
+    return (
+      <BannersGalleryModal
+        onBack={() => {
+          setBannersRoute(false);
+          window.history.pushState({}, '', '/');
+        }}
+      />
+    );
+  }
 
   if (!user) {
     return (
       <>
-        <AuthScreen onDone={login} />
+        <AuthScreen onDone={handleAuthDone} />
         <FloatingSupportButton
           onClick={() => setSupportOpen(true)}
           hasBottomNav={false}

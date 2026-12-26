@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import gamerAddaLogo from '../assets/images/gamer_adda_logo.jpg';
+import gamerAddaLogo from '../assets/images/gamer_adda_logo.webp';
 
 interface BrandMarkProps {
   size?: 'sm' | 'lg';
@@ -28,6 +28,7 @@ export function BrandMark({ size = 'sm' }: BrandMarkProps) {
           alt="Gamer Adda Logo"
           loading="eager"
           decoding="async"
+          fetchPriority="high"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className={`${

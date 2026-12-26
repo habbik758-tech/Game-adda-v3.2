@@ -61,6 +61,7 @@ export function RanksView({
                 <img
                   src={avatarUrl}
                   alt={displayName}
+                  decoding="async"
                   className="w-11 h-11 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
                 />
               ) : (
@@ -158,6 +159,7 @@ export function RanksView({
                   <img
                     src={avatarUrl}
                     alt={player.name}
+                    decoding="async"
                     className="w-8 h-8 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
                   />
                 ) : (
@@ -201,6 +203,7 @@ export function RanksView({
                 <img
                   src={avatarUrl}
                   alt={displayName}
+                  decoding="async"
                   className="w-9 h-9 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
                 />
               ) : (
@@ -241,6 +244,7 @@ export function RanksView({
                 <img
                   src={avatarUrl}
                   alt={displayName}
+                  decoding="async"
                   className="w-9 h-9 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
                 />
               ) : (
