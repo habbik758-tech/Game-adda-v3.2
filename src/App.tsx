@@ -20,6 +20,7 @@ import { RanksView } from './components/RanksView';
 import { WalletView } from './components/WalletView';
 import { DEFAULT_SUPPORT_CONFIG } from './data/tournaments';
 import { useBattleZoneState } from './hooks/useBattleZoneState';
+import { getStoredAvatar } from './utils/avatar';
 import type {
   ActiveModal,
   MatchMode,
@@ -69,6 +70,13 @@ export default function App() {
     if (window.location.pathname === '/privacy') return 'privacy';
     return null;
   });
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() =>
+    user?.phone ? getStoredAvatar(user.phone) : null
+  );
+
+  useEffect(() => {
+    setAvatarUrl(user?.phone ? getStoredAvatar(user.phone) : null);
+  }, [user?.phone]);
 
   const refreshSupportConfig = useCallback(async () => {
     try {
@@ -263,6 +271,7 @@ export default function App() {
         {activeTab === 'Ranks' && (
           <RanksView
             user={user}
+            avatarUrl={avatarUrl}
             matches={matches}
             joinedIds={joinedIds}
             transactions={transactions}
@@ -274,6 +283,8 @@ export default function App() {
         {activeTab === 'Profile' && (
           <ProfileView
             user={user}
+            avatarUrl={avatarUrl}
+            onAvatarChange={setAvatarUrl}
             matches={matches}
             joinedIds={joinedIds}
             supportWhatsapp={supportConfig.whatsapp}

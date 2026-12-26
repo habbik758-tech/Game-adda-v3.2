@@ -15,10 +15,17 @@ import {
   User,
 } from 'lucide-react';
 import type { TournamentMatch, UserProfile } from '../types';
+import {
+  compressImageToAvatar,
+  isSupportedAvatarFile,
+  saveStoredAvatar,
+} from '../utils/avatar';
 import { LegalPage, type LegalPageType } from './LegalPage';
 
 interface ProfileViewProps {
   user: UserProfile;
+  avatarUrl: string | null;
+  onAvatarChange: (dataUrl: string) => void;
   matches: TournamentMatch[];
   joinedIds: Record<string, boolean>;
   supportWhatsapp: string;
@@ -36,9 +43,6 @@ interface ProfileViewProps {
   onLogout: () => void;
 }
 
-const ALLOWED_AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MAX_AVATAR_BYTES = 1.5 * 1024 * 1024;
-
 function formatJoinedDate(timestamp?: number): string {
   if (!timestamp || Number.isNaN(timestamp)) return '—';
   return new Date(timestamp).toLocaleDateString('en-GB', {
@@ -48,18 +52,10 @@ function formatJoinedDate(timestamp?: number): string {
   });
 }
 
-function getStoredAvatar(phone: string): string | null {
-  try {
-    const val = localStorage.getItem(`ga_avatar_${phone}`);
-    if (val && /^data:image\/(png|jpeg|webp);base64,/.test(val)) return val;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export function ProfileView({
   user,
+  avatarUrl,
+  onAvatarChange,
   matches,
   joinedIds,
   supportWhatsapp,
@@ -76,7 +72,7 @@ export function ProfileView({
   const [uid, setUid] = useState(user.uid);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => getStoredAvatar(user.phone));
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState('');
   const [legalModal, setLegalModal] = useState<LegalPageType | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -87,7 +83,6 @@ export function ProfileView({
     setWa(user.wa);
     setGameName(user.gameName);
     setUid(user.uid);
-    setAvatarUrl(getStoredAvatar(user.phone));
     setFormError('');
   }, [user]);
 
@@ -126,62 +121,26 @@ export function ProfileView({
   const initials = (user.ign || user.gameName || 'GA').slice(0, 2).toUpperCase();
   const subtitle = user.username ? `@${user.username}` : `+91 ${user.phone}`;
 
-  const handleAvatarChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!ALLOWED_AVATAR_TYPES.has(file.type)) {
-      setAvatarError('Please choose a PNG, JPG, or WebP image.');
+    if (!isSupportedAvatarFile(file)) {
+      setAvatarError('Please choose a valid image file.');
       return;
     }
-    if (file.size > MAX_AVATAR_BYTES) {
-      setAvatarError('Image size must be 1.5 MB or smaller.');
-      return;
+
+    setAvatarBusy(true);
+    setAvatarError('');
+    try {
+      const finalDataUrl = await compressImageToAvatar(file);
+      onAvatarChange(finalDataUrl);
+      saveStoredAvatar(user.phone, finalDataUrl);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Invalid image file.');
+    } finally {
+      setAvatarBusy(false);
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawResult = typeof reader.result === 'string' ? reader.result : '';
-      if (!/^data:image\/(png|jpeg|webp);base64,/.test(rawResult)) {
-        setAvatarError('Invalid image file.');
-        return;
-      }
-
-      const img = new Image();
-      img.onload = () => {
-        const size = 256;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        let finalDataUrl = rawResult;
-
-        if (ctx) {
-          const minDim = Math.min(img.width, img.height);
-          const sx = (img.width - minDim) / 2;
-          const sy = (img.height - minDim) / 2;
-          ctx.fillStyle = '#07060B';
-          ctx.fillRect(0, 0, size, size);
-          ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-          finalDataUrl = canvas.toDataURL('image/jpeg', 0.86);
-        }
-
-        if (!/^data:image\/(png|jpeg|webp);base64,/.test(finalDataUrl)) {
-          setAvatarError('Invalid image file.');
-          return;
-        }
-
-        setAvatarError('');
-        setAvatarUrl(finalDataUrl);
-        try {
-          localStorage.setItem(`ga_avatar_${user.phone}`, finalDataUrl);
-        } catch {
-          // Ignore storage quota errors
-        }
-      };
-      img.onerror = () => setAvatarError('Invalid image file.');
-      img.src = rawResult;
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -251,17 +210,18 @@ export function ProfileView({
 
             <button
               type="button"
+              disabled={avatarBusy}
               onClick={() => fileInputRef.current?.click()}
               aria-label="Change profile photo"
-              className="absolute bottom-0 right-0 w-9 h-9 rounded-full bg-[#0D0B14] border border-[#261C3B] hover:border-[#A855F7] text-[#C084FC] hover:text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
+              className="absolute bottom-0 right-0 w-9 h-9 rounded-full bg-[#0D0B14] border border-[#261C3B] hover:border-[#A855F7] disabled:opacity-60 text-[#C084FC] hover:text-white flex items-center justify-center shadow-lg transition-colors cursor-pointer"
             >
               <Camera className="w-4 h-4" aria-hidden="true" />
             </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={handleAvatarChange}
+              accept="image/*"
+              onChange={(e) => void handleAvatarChange(e)}
               className="sr-only"
               aria-hidden="true"
             />

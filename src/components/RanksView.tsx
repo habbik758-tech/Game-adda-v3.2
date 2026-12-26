@@ -6,6 +6,7 @@ import { CoinIcon } from './CoinIcon';
 
 interface RanksViewProps {
   user: UserProfile;
+  avatarUrl: string | null;
   matches: TournamentMatch[];
   joinedIds: Record<string, boolean>;
   transactions: WalletTransaction[];
@@ -15,6 +16,7 @@ interface RanksViewProps {
 
 export function RanksView({
   user,
+  avatarUrl,
   matches,
   joinedIds,
   transactions,
@@ -54,14 +56,27 @@ export function RanksView({
         {/* Player Arena Card */}
         <div className="lg:col-span-5 bg-[#0D0B14] border border-[#261C3B] rounded-2xl p-5 space-y-5">
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs text-[#A49EBD]">Player Profile</p>
-              <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white truncate mt-0.5">
-                {displayName}
-              </h2>
-              <p className="text-xs text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums truncate">
-                UID: {user.uid}
-              </p>
+            <div className="flex items-center gap-3 min-w-0">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={displayName}
+                  className="w-11 h-11 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
+                />
+              ) : (
+                <span className="w-11 h-11 rounded-full bg-[#9333EA]/20 border border-[#261C3B] flex items-center justify-center text-[#C084FC] shrink-0">
+                  <User className="w-5 h-5" aria-hidden="true" />
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="text-xs text-[#A49EBD]">Player Profile</p>
+                <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white truncate mt-0.5">
+                  {displayName}
+                </h2>
+                <p className="text-xs text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums truncate">
+                  UID: {user.uid}
+                </p>
+              </div>
             </div>
 
             <div className="text-right shrink-0">
@@ -139,6 +154,25 @@ export function RanksView({
                   <span>#{index + 1}</span>
                 </span>
 
+                {player.isCurrentUser && avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={player.name}
+                    className="w-8 h-8 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
+                  />
+                ) : (
+                  <span
+                    className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 border ${
+                      player.isCurrentUser
+                        ? 'bg-[#9333EA]/25 border-[#A855F7]/60 text-[#D8B4FE]'
+                        : 'bg-[#07060B] border-[#261C3B] text-[#A49EBD]'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {player.name.slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-white truncate">
                     {player.name}
@@ -163,9 +197,17 @@ export function RanksView({
                 —
               </span>
 
-              <span className="w-9 h-9 rounded-full bg-[#07060B] border border-[#261C3B] flex items-center justify-center text-[#C084FC] shrink-0">
-                <User className="w-4 h-4" aria-hidden="true" />
-              </span>
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={displayName}
+                  className="w-9 h-9 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
+                />
+              ) : (
+                <span className="w-9 h-9 rounded-full bg-[#07060B] border border-[#261C3B] flex items-center justify-center text-[#C084FC] shrink-0">
+                  <User className="w-4 h-4" aria-hidden="true" />
+                </span>
+              )}
 
               <div className="flex-1 min-w-0">
                 <p className="text-[11px] font-bold text-[#C084FC] leading-tight">
@@ -195,9 +237,17 @@ export function RanksView({
                 #{playerRank}
               </span>
 
-              <span className="w-9 h-9 rounded-full bg-[#07060B] border border-[#261C3B] flex items-center justify-center text-[#C084FC] shrink-0">
-                <User className="w-4 h-4" aria-hidden="true" />
-              </span>
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={displayName}
+                  className="w-9 h-9 rounded-full object-cover border border-[#A855F7]/70 shrink-0"
+                />
+              ) : (
+                <span className="w-9 h-9 rounded-full bg-[#07060B] border border-[#261C3B] flex items-center justify-center text-[#C084FC] shrink-0">
+                  <User className="w-4 h-4" aria-hidden="true" />
+                </span>
+              )}
 
               <div className="flex-1 min-w-0">
                 <p className="text-[11px] font-bold text-[#C084FC] leading-tight">
