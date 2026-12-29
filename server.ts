@@ -47,7 +47,6 @@ interface UserProfile {
   uid: string;
   gameName: string;
   wa: string;
-  username?: string;
   agreedToTerms?: boolean;
   agreedToTermsAt?: string;
 }
@@ -106,6 +105,7 @@ interface SessionRecord {
   phone: string;
   role: 'user' | 'admin';
   expiresAt: number;
+  uaHash?: string;
 }
 
 interface SecurityAlert {
@@ -159,6 +159,14 @@ const MAX_CHALLENGE_AGE_MS = 10 * MINUTE_MS;
 const SUSPICIOUS_STRIKE_LIMIT = 5;
 const MAX_ACCOUNTS_PER_SOURCE_30M = 3;
 const MAX_ALERTS_STORED = 200;
+const MAX_GLOBAL_API_PER_MIN = 120;
+const MAX_PENDING_DEPOSITS_PER_USER = 5;
+const MAX_PENDING_WITHDRAWALS_PER_USER = 3;
+const MAX_WITHDRAWAL_COINS = 100_000;
+const DEPOSIT_ID_RE = /^dep-\d+-[a-f0-9]{6}$/;
+const TX_ID_RE = /^tx-\d+-[a-f0-9]{6}$/;
+const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+const CONTROL_OR_HTML_RE = /[\u0000-\u001F\u007F<>]/;
 
 const isProd = process.env.NODE_ENV === 'production';
 
@@ -199,6 +207,7 @@ const phoneProfileHits = new Map<string, number[]>();
 const phoneJoinHits = new Map<string, number[]>();
 const phoneDepositHits = new Map<string, number[]>();
 const phoneWithdrawalHits = new Map<string, number[]>();
+const ipGlobalApiHits = new Map<string, number[]>();
 const phoneVerifyBlockUntil = new Map<string, number>();
 
 // Suspicious activity & monitoring
@@ -588,9 +597,33 @@ function sha256Hex(value: string): string {
 }
 
 function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function getClientIp(req: Request): string {
+  const raw = (req.ip || 'unknown').trim();
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+}
+
+function getUaHash(req: Request): string {
+  const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '';
+  return sha256Hex(ua.slice(0, 256));
+}
+
+function isStrongAdminPassword(passcode: string): boolean {
+  const trimmed = passcode.trim();
+  return (
+    trimmed.length >= 10 &&
+    passcode.length <= 128 &&
+    /[A-Za-z]/.test(trimmed) &&
+    /\d/.test(trimmed)
+  );
+}
+
+function hasUnsafeChars(value: string): boolean {
+  return CONTROL_OR_HTML_RE.test(value);
 }
 
 function hashPassword(password: string): { salt: string; hash: string } {
@@ -604,14 +637,11 @@ function verifyPassword(password: string, stored: { salt: string; hash: string }
   return safeEqual(derived, stored.hash);
 }
 
-function getAdminConfigStatus(): { configured: boolean; source: 'env' | 'claimed' | 'none' } {
-  if ((process.env.ADMIN_PANEL_PASSCODE || '').trim().length > 0) {
-    return { configured: true, source: 'env' };
+function getAdminConfigStatus(): { configured: boolean } {
+  if ((process.env.ADMIN_PANEL_PASSCODE || '').trim().length > 0 || claimedAdminHash) {
+    return { configured: true };
   }
-  if (claimedAdminHash) {
-    return { configured: true, source: 'claimed' };
-  }
-  return { configured: false, source: 'none' };
+  return { configured: false };
 }
 
 function verifyAdminPasscode(passcode: string): boolean {
@@ -625,12 +655,19 @@ function verifyAdminPasscode(passcode: string): boolean {
   return false;
 }
 
-function issueSession(store: Map<string, SessionRecord>, phone: string, role: 'user' | 'admin', ttlMs: number): string {
+function issueSession(
+  store: Map<string, SessionRecord>,
+  phone: string,
+  role: 'user' | 'admin',
+  ttlMs: number,
+  uaHash?: string
+): string {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   store.set(sha256Hex(rawToken), {
     phone,
     role,
     expiresAt: Date.now() + ttlMs,
+    ...(uaHash ? { uaHash } : {}),
   });
   return rawToken;
 }
@@ -657,16 +694,50 @@ function requireUserSession(req: Request, res: Response): SessionRecord | null {
 }
 
 function requireAdminSession(req: Request, res: Response): SessionRecord | null {
+  const ip = getClientIp(req);
+  const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
+  const block = isSourceBlocked(ip, deviceId);
+  if (block.blocked) {
+    res.setHeader('Retry-After', String(block.retryAfterSec));
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(429).json({ error: 'Temporarily blocked due to suspicious activity.' });
+    return null;
+  }
   const token = extractBearerToken(req);
   if (!token) {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(401).json({ error: 'Admin authentication required.' });
     return null;
   }
   const key = sha256Hex(token);
+
+  // Detect and immediately flag any normal user token attempting to access admin endpoints
+  const userProbe = userSessions.get(key);
+  if (userProbe && userProbe.expiresAt > Date.now()) {
+    recordSuspiciousActivity(
+      ip,
+      deviceId,
+      'user_token_admin_probe',
+      `User session attempted admin route ${req.method} ${req.path}`,
+      userProbe.phone
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({ error: 'Forbidden. Admin access required.' });
+    return null;
+  }
+
   const session = adminSessions.get(key);
   if (!session || session.role !== 'admin' || session.expiresAt <= Date.now()) {
     adminSessions.delete(key);
+    res.setHeader('Cache-Control', 'no-store');
     res.status(401).json({ error: 'Admin session expired. Please sign in again.' });
+    return null;
+  }
+  if (session.uaHash && !safeEqual(session.uaHash, getUaHash(req))) {
+    adminSessions.delete(key);
+    recordSuspiciousActivity(ip, deviceId, 'admin_session_ua_mismatch', 'Admin token reused with different client fingerprint');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).json({ error: 'Admin session invalidated. Please sign in again.' });
     return null;
   }
   return session;
@@ -938,6 +1009,7 @@ const cleanupTimer = setInterval(() => {
     [phoneJoinHits, WINDOW_10_MIN],
     [phoneDepositHits, WINDOW_10_MIN],
     [phoneWithdrawalHits, WINDOW_10_MIN],
+    [ipGlobalApiHits, MINUTE_MS],
     [ipSuspiciousStrikes, WINDOW_10_MIN],
     [deviceSuspiciousStrikes, WINDOW_10_MIN],
     [ipSignupCreated, WINDOW_30_MIN],
@@ -974,14 +1046,79 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' https://challenges.cloudflare.com",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com",
+          "img-src 'self' data: blob:",
+          "connect-src 'self' https://challenges.cloudflare.com",
+          "frame-src https://challenges.cloudflare.com",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+        ].join('; ')
+      );
+    }
     next();
   });
+
+  // Global per-IP API rate limit + cross-origin state-change protection
+  app.use('/api', (req, res, next) => {
+    const ip = getClientIp(req);
+    const limit = checkRateLimit(ipGlobalApiHits, ip, MAX_GLOBAL_API_PER_MIN, MINUTE_MS);
+    if (limit.limited) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+    }
+
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+      const origin = req.headers.origin;
+      if (typeof origin === 'string' && origin.length > 0) {
+        try {
+          const originHost = new URL(origin).host.toLowerCase();
+          const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase() : '';
+          const host = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+          const allowedHosts = new Set([forwardedHost, host].filter(Boolean));
+          if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
+            const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
+            recordSuspiciousActivity(ip, deviceId, 'cross_origin_mutation', `Blocked cross-origin ${req.method} from ${originHost}`);
+            res.setHeader('Cache-Control', 'no-store');
+            return res.status(403).json({ error: 'Cross-origin request blocked.' });
+          }
+        } catch {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.status(403).json({ error: 'Invalid Origin header.' });
+        }
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '16kb' }));
+  app.use((err: { type?: string; status?: number }, _req: Request, res: Response, next: express.NextFunction) => {
+    if (err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large' || err.status === 400 || err.status === 413)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(err.type === 'entity.too.large' || err.status === 413 ? 413 : 400).json({
+        error: err.type === 'entity.too.large' || err.status === 413 ? 'Request payload is too large.' : 'Invalid JSON payload.',
+      });
+    }
+    next(err);
+  });
 
   // ---------- AUTH ROUTES ----------
   app.get('/api/auth/form-token', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
@@ -998,7 +1135,7 @@ async function startServer() {
   });
 
   app.get('/api/auth/challenge', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
@@ -1015,7 +1152,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/send-otp', async (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
@@ -1055,8 +1192,8 @@ async function startServer() {
     }
 
     if (purpose === 'signup') {
-      if (!ign || ign.length > 40 || !/^\d{8,12}$/.test(uid)) {
-        return res.status(400).json({ error: 'In-Game Name aur 8 se 12 digit ka UID likhein.' });
+      if (!ign || ign.length > 40 || hasUnsafeChars(ign) || !/^\d{8,12}$/.test(uid)) {
+        return res.status(400).json({ error: 'Valid In-Game Name aur 8 se 12 digit ka UID likhein.' });
       }
       if (agreedToTerms !== true) {
         return res.status(400).json({
@@ -1146,7 +1283,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/verify-otp', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
@@ -1290,6 +1427,92 @@ async function startServer() {
   app.post('/api/auth/logout', (req, res) => {
     const token = extractBearerToken(req);
     if (token) userSessions.delete(sha256Hex(token));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({ ok: true });
+  });
+
+  app.post('/api/auth/delete-account', (req, res) => {
+    const ip = getClientIp(req);
+    const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
+    const block = isSourceBlocked(ip, deviceId);
+    if (block.blocked) {
+      res.setHeader('Retry-After', String(block.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(429).json({ error: 'Temporarily blocked due to suspicious activity.' });
+    }
+    const session = requireUserSession(req, res);
+    if (!session) return;
+
+    const limit = checkRateLimit(phoneProfileHits, `del:${session.phone}`, 5, WINDOW_10_MIN);
+    if (limit.limited) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many requests. Please wait a few minutes.' });
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const confirmText = typeof body.confirm === 'string' ? body.confirm.trim().toUpperCase() : '';
+    if (confirmText !== 'DELETE') {
+      return res.status(400).json({ error: 'Please type DELETE to permanently remove your account.' });
+    }
+
+    const phone = session.phone;
+    const nowMs = Date.now();
+
+    // Release UID reservation owned by this phone
+    const existingProfile = registrations.get(phone);
+    if (existingProfile?.uid && registeredUids.get(existingProfile.uid) === phone) {
+      registeredUids.delete(existingProfile.uid);
+    }
+    for (const [uid, ownerPhone] of registeredUids.entries()) {
+      if (ownerPhone === phone) registeredUids.delete(uid);
+    }
+
+    // Release booked upcoming match seats & decrement slot counters safely
+    const wallet = userWallets.get(phone);
+    if (wallet) {
+      for (const [matchId, seat] of Object.entries(wallet.joinedPositions)) {
+        const match = serverMatches.find((m) => m.id === matchId);
+        if (match && !match.winner && match.at > nowMs) {
+          bookedSeatPositions.get(matchId)?.delete(seat);
+          if ((extraSlots[matchId] || 0) > 0) {
+            extraSlots[matchId] = Math.max(0, extraSlots[matchId] - 1);
+          }
+        }
+      }
+      for (const matchId of Object.keys(wallet.joinedIds)) {
+        if (wallet.joinedPositions[matchId] !== undefined) continue;
+        const match = serverMatches.find((m) => m.id === matchId);
+        if (match && !match.winner && match.at > nowMs && (extraSlots[matchId] || 0) > 0) {
+          extraSlots[matchId] = Math.max(0, extraSlots[matchId] - 1);
+        }
+      }
+    }
+
+    // Remove deposit requests owned by this phone
+    for (const [reqId, dep] of globalDepositRequests.entries()) {
+      if (dep.ownerPhone === phone || dep.userPhone === phone) {
+        globalDepositRequests.delete(reqId);
+      }
+    }
+
+    // Erase registration, wallet, OTP, and phone-scoped rate limits
+    registrations.delete(phone);
+    userWallets.delete(phone);
+    otpStore.delete(phone);
+    phoneOtpSendHits.delete(phone);
+    phoneProfileHits.delete(phone);
+    phoneProfileHits.delete(`del:${phone}`);
+    phoneJoinHits.delete(phone);
+    phoneDepositHits.delete(phone);
+    phoneWithdrawalHits.delete(phone);
+    phoneVerifyBlockUntil.delete(phone);
+
+    // Revoke every active session for this account across all devices
+    for (const [sessionKey, s] of userSessions.entries()) {
+      if (s.phone === phone) userSessions.delete(sessionKey);
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true });
   });
 
@@ -1298,7 +1521,7 @@ async function startServer() {
     if (isProd) {
       return res.status(403).json({ error: 'Demo entry is disabled in production.' });
     }
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const limit = checkRateLimit(ipTokenHits, `demo:${ip}`, 10, WINDOW_10_MIN);
     if (limit.limited) {
       res.setHeader('Retry-After', String(limit.retryAfterSec));
@@ -1358,13 +1581,18 @@ async function startServer() {
     const uid = typeof body.uid === 'string' ? body.uid.trim() : '';
     const gameName = typeof body.gameName === 'string' ? body.gameName.trim() : '';
     const wa = typeof body.wa === 'string' ? body.wa.trim() : '';
-    const usernameRaw = typeof body.username === 'string' ? body.username.trim().toLowerCase().replace(/^@+/, '') : '';
 
-    if (!ign || ign.length > 40 || !/^\d{8,12}$/.test(uid) || !gameName || gameName.length > 40 || !/^\d{10}$/.test(wa)) {
-      return res.status(400).json({ error: 'IGN, 8 se 12 digit UID, Game Name aur 10 digit WhatsApp number likhein.' });
-    }
-    if (usernameRaw && !/^[a-z0-9_.]{3,24}$/.test(usernameRaw)) {
-      return res.status(400).json({ error: 'Username 3–24 characters (letters, numbers, _ ya .) hona chahiye.' });
+    if (
+      !ign ||
+      ign.length > 40 ||
+      hasUnsafeChars(ign) ||
+      !/^\d{8,12}$/.test(uid) ||
+      !gameName ||
+      gameName.length > 40 ||
+      hasUnsafeChars(gameName) ||
+      !/^\d{10}$/.test(wa)
+    ) {
+      return res.status(400).json({ error: 'Valid IGN, 8 se 12 digit UID, Game Name aur 10 digit WhatsApp number likhein.' });
     }
 
     const current = registrations.get(session.phone);
@@ -1382,11 +1610,9 @@ async function startServer() {
       current.gameName = gameName;
       current.wa = wa;
       current.phone = session.phone;
-      if (usernameRaw) {
-        current.username = usernameRaw;
-      }
     }
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, state: buildUserStatePayload(session.phone) });
   });
 
@@ -1399,8 +1625,15 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many match join requests. Please wait a few minutes.' });
     }
     const body = (req.body ?? {}) as { matchId?: unknown; position?: unknown };
-    const matchId = typeof body.matchId === 'string' ? body.matchId : '';
-    const position = typeof body.position === 'number' && Number.isInteger(body.position) ? body.position : undefined;
+    const matchId = typeof body.matchId === 'string' ? body.matchId.trim() : '';
+    const position =
+      typeof body.position === 'number' && Number.isSafeInteger(body.position)
+        ? body.position
+        : undefined;
+
+    if (!MATCH_ID_RE.test(matchId)) {
+      return res.status(400).json({ error: 'Invalid match ID.' });
+    }
 
     ensureServerUpcomingMatches(Date.now());
     const match = serverMatches.find((m) => m.id === matchId);
@@ -1456,6 +1689,7 @@ async function startServer() {
       ownerPhone: session.phone,
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, state: buildUserStatePayload(session.phone) });
   });
 
@@ -1468,11 +1702,17 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many deposit requests. Please wait a few minutes.' });
     }
     const body = (req.body ?? {}) as { amount?: unknown; payMethod?: unknown; utr?: unknown };
-    const amount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
+    const rawAmount = body.amount;
+    const amount =
+      typeof rawAmount === 'number'
+        ? rawAmount
+        : typeof rawAmount === 'string' && /^\d+$/.test(rawAmount.trim())
+        ? Number(rawAmount.trim())
+        : NaN;
     const payMethod = body.payMethod;
     const utr = typeof body.utr === 'string' ? body.utr.trim() : '';
 
-    if (!Number.isInteger(amount) || amount < 1 || amount > 50000) {
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 50000) {
       return res.status(400).json({ error: '1 se 50,000 Coins tak deposit karein.' });
     }
     if (payMethod !== 'GPay' && payMethod !== 'PhonePe' && payMethod !== 'FamPay') {
@@ -1490,6 +1730,13 @@ async function startServer() {
 
     const user = registrations.get(session.phone);
     const wallet = getOrCreateWallet(session.phone);
+    let pendingCount = 0;
+    for (const existing of globalDepositRequests.values()) {
+      if (existing.ownerPhone === session.phone && existing.status === 'Pending') pendingCount += 1;
+    }
+    if (pendingCount >= MAX_PENDING_DEPOSITS_PER_USER) {
+      return res.status(429).json({ error: 'Aapki pehle se kai deposit requests pending hain. Unke approve hone ka intezaar karein.' });
+    }
     const nowMs = Date.now();
     const txId = `tx-${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
     const reqId = `dep-${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
@@ -1523,6 +1770,7 @@ async function startServer() {
     wallet.depositRequests.unshift(newRequest);
     wallet.transactions.unshift(pendingTx);
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, state: buildUserStatePayload(session.phone) });
   });
 
@@ -1535,24 +1783,36 @@ async function startServer() {
       return res.status(429).json({ error: 'Too many withdrawal requests. Please wait a few minutes.' });
     }
     const body = (req.body ?? {}) as { amount?: unknown; via?: unknown; upi?: unknown };
-    const amount = Number(body.amount);
+    const rawAmount = body.amount;
+    const amount =
+      typeof rawAmount === 'number'
+        ? rawAmount
+        : typeof rawAmount === 'string' && /^\d+$/.test(rawAmount.trim())
+        ? Number(rawAmount.trim())
+        : NaN;
     const via = typeof body.via === 'string' && body.via.trim() ? body.via.trim() : 'UPI';
     const upi = typeof body.upi === 'string' ? body.upi.trim() : '';
 
     if (via !== 'UPI' && via !== 'Redeem Code') {
       return res.status(400).json({ error: 'Invalid payout method.' });
     }
-    if (!Number.isInteger(amount) || amount < 100) {
-      return res.status(400).json({ error: 'Kam se kam 100 Winning Coins withdrawal kar sakte hain.' });
+    if (!Number.isSafeInteger(amount) || amount < 100 || amount > MAX_WITHDRAWAL_COINS) {
+      return res.status(400).json({ error: `100 se ${MAX_WITHDRAWAL_COINS.toLocaleString('en-IN')} Winning Coins tak withdrawal kar sakte hain.` });
     }
 
     const wallet = getOrCreateWallet(session.phone);
+    const pendingWithdrawals = wallet.transactions.filter(
+      (t) => t.kind === 'Debit' && t.coinBucket === 'Winning' && t.status === 'Pending'
+    ).length;
+    if (pendingWithdrawals >= MAX_PENDING_WITHDRAWALS_PER_USER) {
+      return res.status(429).json({ error: 'Aapki pehle se 3 withdrawal requests pending hain. Unke process hone ka intezaar karein.' });
+    }
     if (amount > wallet.winningCoins) {
       return res.status(400).json({
         error: `Sirf Winning Coins withdrawal ho sakte hain. Winning balance: ${wallet.winningCoins.toLocaleString('en-IN')} Coins.`,
       });
     }
-    if (via === 'UPI' && !/^[\w.-]+@\w+$/.test(upi)) {
+    if (via === 'UPI' && (upi.length > 80 || !/^[a-zA-Z0-9._-]{2,60}@[a-zA-Z]{2,20}$/.test(upi))) {
       return res.status(400).json({ error: 'Sahi UPI ID likhein, jaise naam@bank.' });
     }
 
@@ -1569,6 +1829,7 @@ async function startServer() {
       ownerPhone: session.phone,
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, state: buildUserStatePayload(session.phone) });
   });
 
@@ -1585,59 +1846,75 @@ async function startServer() {
   });
 
   app.post('/api/admin/setup', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
       res.setHeader('Retry-After', String(block.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Temporarily blocked due to suspicious activity.' });
+    }
+    if (isProd) {
+      recordSuspiciousActivity(ip, deviceId, 'admin_setup_prod_blocked', 'Attempted admin first-run setup in production');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(403).json({ error: 'Admin setup is disabled in production. Configure ADMIN_PANEL_PASSCODE in server secrets.' });
     }
     const limit = checkRateLimit(ipAdminLoginHits, `setup:${ip}`, MAX_ADMIN_LOGIN_PER_IP, WINDOW_10_MIN);
     if (limit.limited) {
       recordSuspiciousActivity(ip, deviceId, 'admin_setup_flood', 'Too many admin setup attempts');
       res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Too many attempts. Please wait 10 minutes.' });
     }
     if ((process.env.ADMIN_PANEL_PASSCODE || '').trim().length > 0 || claimedAdminHash) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(409).json({ error: 'Admin password is already configured.' });
     }
     const body = (req.body ?? {}) as { passcode?: unknown };
     const passcode = typeof body.passcode === 'string' ? body.passcode : '';
-    if (passcode.trim().length < 8 || passcode.length > 128) {
-      return res.status(400).json({ error: 'Admin password must be at least 8 non-space characters long.' });
+    if (!isStrongAdminPassword(passcode)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(400).json({ error: 'Admin password must be at least 10 characters with letters and numbers.' });
     }
     claimedAdminHash = hashPassword(passcode);
+    adminSessions.clear();
     pushSecurityAlert('warning', 'admin_setup_claimed', 'First-run admin password was claimed', ip, deviceId, 'claimed');
-    const adminToken = issueSession(adminSessions, 'admin', 'admin', ADMIN_SESSION_TTL_MS);
+    const adminToken = issueSession(adminSessions, 'admin', 'admin', ADMIN_SESSION_TTL_MS, getUaHash(req));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, adminToken });
   });
 
   app.post('/api/admin/login', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
       res.setHeader('Retry-After', String(block.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Temporarily blocked due to suspicious activity.' });
     }
     const limit = checkRateLimit(ipAdminLoginHits, ip, MAX_ADMIN_LOGIN_PER_IP, WINDOW_10_MIN);
     if (limit.limited) {
       recordSuspiciousActivity(ip, deviceId, 'admin_login_bruteforce', 'Too many admin login attempts');
       res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Too many admin login attempts. Please wait 10 minutes.' });
     }
     const status = getAdminConfigStatus();
     if (!status.configured) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(409).json({ error: 'Admin password has not been set up yet.' });
     }
     const body = (req.body ?? {}) as { passcode?: unknown };
     const passcode = typeof body.passcode === 'string' ? body.passcode : '';
     if (!passcode || !verifyAdminPasscode(passcode)) {
       recordSuspiciousActivity(ip, deviceId, 'admin_login_failed', 'Invalid admin password');
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(401).json({ error: 'Incorrect admin password.' });
     }
-    const adminToken = issueSession(adminSessions, 'admin', 'admin', ADMIN_SESSION_TTL_MS);
+    // Single active admin session: revoke older tokens on fresh sign-in
+    adminSessions.clear();
+    const adminToken = issueSession(adminSessions, 'admin', 'admin', ADMIN_SESSION_TTL_MS, getUaHash(req));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true, adminToken });
   });
@@ -1645,6 +1922,7 @@ async function startServer() {
   app.post('/api/admin/logout', (req, res) => {
     const token = extractBearerToken(req);
     if (token) adminSessions.delete(sha256Hex(token));
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true });
   });
 
@@ -1673,8 +1951,8 @@ async function startServer() {
     const street = typeof body.street === 'string' ? body.street.trim() : '';
     const timeNotice = typeof body.timeNotice === 'string' ? body.timeNotice.trim() : '';
 
-    if (!addressNotice || addressNotice.length > 120) {
-      return res.status(400).json({ error: 'Address / Reply notice 1–120 characters me likhein.' });
+    if (!addressNotice || addressNotice.length > 120 || hasUnsafeChars(addressNotice)) {
+      return res.status(400).json({ error: 'Address / Reply notice 1–120 valid characters me likhein.' });
     }
     if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email) || email.length > 100) {
       return res.status(400).json({ error: 'Sahi Email address likhein.' });
@@ -1685,11 +1963,11 @@ async function startServer() {
     if (!/^\d{10,15}$/.test(whatsappDigits)) {
       return res.status(400).json({ error: 'WhatsApp number country code ke saath 10–15 digits me likhein (e.g. 919876543210).' });
     }
-    if (!street || street.length > 100) {
-      return res.status(400).json({ error: 'Street / Community 1–100 characters me likhein.' });
+    if (!street || street.length > 100 || hasUnsafeChars(street)) {
+      return res.status(400).json({ error: 'Street / Community 1–100 valid characters me likhein.' });
     }
-    if (!timeNotice || timeNotice.length > 160) {
-      return res.status(400).json({ error: 'Time notice 1–160 characters me likhein.' });
+    if (!timeNotice || timeNotice.length > 160 || hasUnsafeChars(timeNotice)) {
+      return res.status(400).json({ error: 'Time notice 1–160 valid characters me likhein.' });
     }
 
     supportConfig = {
@@ -1708,6 +1986,10 @@ async function startServer() {
 
   app.post('/api/admin/deposits/:id/approve', (req, res) => {
     if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!DEPOSIT_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid deposit request ID.' });
+    }
     const target = globalDepositRequests.get(req.params.id);
     if (!target || target.status !== 'Pending') {
       return res.status(404).json({ error: 'Pending deposit request not found.' });
@@ -1725,6 +2007,10 @@ async function startServer() {
 
   app.post('/api/admin/deposits/:id/reject', (req, res) => {
     if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!DEPOSIT_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid deposit request ID.' });
+    }
     const target = globalDepositRequests.get(req.params.id);
     if (!target || target.status !== 'Pending') {
       return res.status(404).json({ error: 'Pending deposit request not found.' });
@@ -1741,6 +2027,10 @@ async function startServer() {
 
   app.post('/api/admin/withdrawals/:id/approve', (req, res) => {
     if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!TX_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid withdrawal ID.' });
+    }
     for (const wallet of userWallets.values()) {
       const tx = wallet.transactions.find(
         (t) => t.id === req.params.id && t.kind === 'Debit' && t.status === 'Pending'
@@ -1755,6 +2045,10 @@ async function startServer() {
 
   app.post('/api/admin/withdrawals/:id/reject', (req, res) => {
     if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!TX_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid withdrawal ID.' });
+    }
     for (const wallet of userWallets.values()) {
       const tx = wallet.transactions.find(
         (t) => t.id === req.params.id && t.kind === 'Debit' && t.status === 'Pending'
@@ -1773,32 +2067,49 @@ async function startServer() {
   });
 
   app.get('/api/admin/security-alerts', (req, res) => {
-    const ip = req.ip || 'unknown';
+    const ip = getClientIp(req);
     const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
     const block = isSourceBlocked(ip, deviceId);
     if (block.blocked) {
       res.setHeader('Retry-After', String(block.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Temporarily blocked due to suspicious activity.' });
     }
     const limit = checkRateLimit(ipAdminKeyHits, ip, MAX_ADMIN_LOGIN_PER_IP * 2, WINDOW_10_MIN);
     if (limit.limited) {
       recordSuspiciousActivity(ip, deviceId, 'admin_alerts_bruteforce', 'Too many security alerts auth attempts');
       res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Too many requests. Please wait 10 minutes.' });
     }
 
     const adminKey = (process.env.ADMIN_SECURITY_KEY || '').trim();
     const token = extractBearerToken(req);
+    const tokenHash = token.length > 0 ? sha256Hex(token) : '';
+    if (tokenHash && userSessions.has(tokenHash)) {
+      const userProbe = userSessions.get(tokenHash)!;
+      if (userProbe.expiresAt > Date.now()) {
+        recordSuspiciousActivity(ip, deviceId, 'user_token_admin_probe', 'User session attempted /api/admin/security-alerts', userProbe.phone);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(403).json({ error: 'Forbidden. Admin access required.' });
+      }
+    }
     const hasValidAdminSession =
-      token.length > 0 &&
+      tokenHash.length > 0 &&
       (() => {
-        const s = adminSessions.get(sha256Hex(token));
-        return Boolean(s && s.role === 'admin' && s.expiresAt > Date.now());
+        const s = adminSessions.get(tokenHash);
+        if (!s || s.role !== 'admin' || s.expiresAt <= Date.now()) return false;
+        if (s.uaHash && !safeEqual(s.uaHash, getUaHash(req))) {
+          adminSessions.delete(tokenHash);
+          return false;
+        }
+        return true;
       })();
     const hasValidApiKey = adminKey.length > 0 && token.length > 0 && safeEqual(token, adminKey);
 
     if (!hasValidAdminSession && !hasValidApiKey) {
       recordSuspiciousActivity(ip, deviceId, 'admin_alerts_unauth', 'Unauthorized security alerts access attempt');
+      res.setHeader('Cache-Control', 'no-store');
       if (!adminKey) {
         return res.status(401).json({ error: 'Admin authentication required.' });
       }
@@ -1829,6 +2140,9 @@ async function startServer() {
             const relPath = path.relative(distDir, filePath).split(path.sep).join('/');
             if (relPath === 'index.html' || relPath.endsWith('.html')) {
               res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            } else if (relPath.endsWith('.webmanifest')) {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache, must-revalidate');
             } else if (relPath.startsWith('assets/') && !relPath.startsWith('assets/aistudio/')) {
               // Content-hashed Vite bundles (JS/CSS/images): instant load & auto cache-bust on every update
               res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');

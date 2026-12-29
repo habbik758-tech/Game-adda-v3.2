@@ -75,7 +75,7 @@ export function AdminPanelDrawer({
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         setAdminToken(null);
         setAuthError('Admin session expired. Please sign in again.');
         return;
@@ -123,8 +123,8 @@ export function AdminPanelDrawer({
     setAuthError('');
 
     if (!adminConfigured) {
-      if (passcode.length < 8) {
-        setAuthError('Password must be at least 8 characters.');
+      if (passcode.trim().length < 10 || !/[A-Za-z]/.test(passcode) || !/\d/.test(passcode)) {
+        setAuthError('Password must be 10+ characters and include letters and numbers.');
         return;
       }
       if (passcode !== confirmPasscode) {
@@ -188,7 +188,7 @@ export function AdminPanelDrawer({
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         setAdminToken(null);
         setAuthError('Admin session expired. Please sign in again.');
         return;
@@ -222,7 +222,7 @@ export function AdminPanelDrawer({
         },
         body: JSON.stringify(supportDraft),
       });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         setAdminToken(null);
         setAuthError('Admin session expired. Please sign in again.');
         return;
@@ -320,7 +320,7 @@ export function AdminPanelDrawer({
                     </h3>
                     <p className="text-xs text-[#A49EBD] mt-0.5 leading-relaxed">
                       {adminConfigured === false
-                        ? 'First-time setup: create a strong admin password (min 8 chars) to lock this panel.'
+                        ? 'First-time setup: create a strong admin password (10+ chars, letters & numbers) to lock this panel.'
                         : 'Enter your server-verified admin password to manage deposits and withdrawals.'}
                     </p>
                   </div>

@@ -37,7 +37,6 @@ export interface UserProfile {
   uid: string;
   gameName: string;
   wa: string;
-  username?: string;
   createdAt?: number;
   agreedToTerms?: boolean;
   agreedToTermsAt?: string;

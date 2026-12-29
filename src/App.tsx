@@ -54,6 +54,7 @@ export default function App() {
     getFilledSlots,
     login,
     logout,
+    deleteAccount,
     updateProfile,
     joinMatch,
     submitDepositRequest,
@@ -173,6 +174,16 @@ export default function App() {
     resetUiView();
     setAvatarUrl(null);
   }, [logout, resetUiView]);
+  const handleDeleteAccount = useCallback(async (): Promise<string | null> => {
+    const deletingPhone = user?.phone;
+    const err = await deleteAccount();
+    if (!err) {
+      if (deletingPhone) removeStoredAvatar(deletingPhone);
+      resetUiView();
+      setAvatarUrl(null);
+    }
+    return err;
+  }, [deleteAccount, resetUiView, user?.phone]);
 
   if (bannersRoute) {
     return (
@@ -199,6 +210,15 @@ export default function App() {
           supportConfig={supportConfig}
           onClose={() => setSupportOpen(false)}
         />
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed left-4 right-4 sm:left-auto sm:right-6 bottom-6 sm:max-w-sm z-50 bg-[#0D0B14] border border-[#A855F7]/70 text-white text-sm font-semibold px-4 py-3 rounded-xl shadow-[0_0_24px_rgba(168,85,247,0.28)]"
+          >
+            {toast}
+          </div>
+        )}
       </>
     );
   }
@@ -339,12 +359,14 @@ export default function App() {
             onAvatarChange={setAvatarUrl}
             matches={matches}
             joinedIds={joinedIds}
+            coins={coins}
             supportWhatsapp={supportConfig.whatsapp}
             onSaveProfile={updateProfile}
             onOpenAbout={openAbout}
             onOpenReportBug={openReportBug}
             onOpenSupport={openSupport}
             onLogout={handleLogout}
+            onDeleteAccount={handleDeleteAccount}
           />
         )}
       </main>

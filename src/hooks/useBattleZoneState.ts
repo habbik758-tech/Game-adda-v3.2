@@ -151,14 +151,40 @@ export function useBattleZoneState() {
     }
   }, [sessionToken, clearSession]);
 
+  const deleteAccount = useCallback(async (): Promise<string | null> => {
+    if (!sessionToken) return 'Please log in again.';
+    try {
+      const res = await fetch('/api/auth/delete-account', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (res.status === 401) {
+        clearSession();
+        return 'Session expired. Please log in again.';
+      }
+      if (!res.ok) {
+        return data.error || 'Could not delete account. Please try again.';
+      }
+      clearSession();
+      setToast('Account permanently delete ho gaya.');
+      return null;
+    } catch {
+      return 'Unable to reach server. Please try again.';
+    }
+  }, [sessionToken, clearSession]);
+
   const updateProfile = useCallback(
     async (
       ign: string,
       uid: string,
       gameName: string,
       wa: string,
-      phone: string,
-      username?: string
+      phone: string
     ): Promise<string | null> => {
       if (!sessionToken) return 'Please log in again.';
       try {
@@ -168,7 +194,7 @@ export function useBattleZoneState() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${sessionToken}`,
           },
-          body: JSON.stringify({ ign, uid, gameName, wa, phone, username }),
+          body: JSON.stringify({ ign, uid, gameName, wa, phone }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           error?: string;
@@ -318,6 +344,7 @@ export function useBattleZoneState() {
     getFilledSlots,
     login,
     logout,
+    deleteAccount,
     updateProfile,
     joinMatch,
     submitDepositRequest,

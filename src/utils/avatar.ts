@@ -11,6 +11,7 @@ export function getStoredAvatar(phone: string): string | null {
 }
 
 export function saveStoredAvatar(phone: string, dataUrl: string): boolean {
+  if (!AVATAR_DATA_URL_RE.test(dataUrl)) return false;
   try {
     localStorage.setItem(`ga_avatar_${phone}`, dataUrl);
     return true;

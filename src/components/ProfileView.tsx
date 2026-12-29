@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
-  AtSign,
+  AlertTriangle,
   Bug,
   Camera,
   ChevronRight,
@@ -13,7 +14,9 @@ import {
   LogOut,
   Phone,
   ShieldCheck,
+  Trash2,
   User,
+  X,
 } from 'lucide-react';
 import type { TournamentMatch, UserProfile } from '../types';
 import {
@@ -30,19 +33,20 @@ interface ProfileViewProps {
   onAvatarChange: (dataUrl: string) => void;
   matches: TournamentMatch[];
   joinedIds: Record<string, boolean>;
+  coins: number;
   supportWhatsapp: string;
   onSaveProfile: (
     ign: string,
     uid: string,
     gameName: string,
     wa: string,
-    phone: string,
-    username?: string
+    phone: string
   ) => Promise<string | null>;
   onOpenAbout: () => void;
   onOpenReportBug: () => void;
   onOpenSupport: () => void;
   onLogout: () => void;
+  onDeleteAccount: () => Promise<string | null>;
 }
 
 function formatJoinedDate(timestamp?: number): string {
@@ -60,15 +64,16 @@ export function ProfileView({
   onAvatarChange,
   matches,
   joinedIds,
+  coins,
   supportWhatsapp,
   onSaveProfile,
   onOpenAbout,
   onOpenReportBug,
   onOpenSupport,
   onLogout,
+  onDeleteAccount,
 }: ProfileViewProps) {
   const [name, setName] = useState(user.ign);
-  const [username, setUsername] = useState(user.username || '');
   const [wa, setWa] = useState(user.wa);
   const [gameName, setGameName] = useState(user.gameName);
   const [uid, setUid] = useState(user.uid);
@@ -78,16 +83,61 @@ export function ProfileView({
   const [avatarError, setAvatarError] = useState('');
   const [legalModal, setLegalModal] = useState<LegalPageType | null>(null);
   const [bannersOpen, setBannersOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setName(user.ign);
-    setUsername(user.username || '');
     setWa(user.wa);
     setGameName(user.gameName);
     setUid(user.uid);
     setFormError('');
   }, [user]);
+
+  const closeDeleteModal = useCallback(() => {
+    if (deleting) return;
+    setDeleteModalOpen(false);
+    setDeleteConfirmText('');
+    setDeleteError('');
+  }, [deleting]);
+
+  useEffect(() => {
+    if (!deleteModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDeleteModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [deleteModalOpen, closeDeleteModal]);
+
+  const canConfirmDelete = deleteConfirmText.trim().toUpperCase() === 'DELETE' && !deleting;
+
+  const handleConfirmDelete = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canConfirmDelete) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const err = await onDeleteAccount();
+      if (err) {
+        setDeleteError(err);
+      } else {
+        setDeleteModalOpen(false);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const winsCount = useMemo(() => {
     const myNames = new Set(
@@ -116,13 +166,12 @@ export function ProfileView({
 
   const isDirty =
     name.trim() !== user.ign ||
-    username.trim().toLowerCase().replace(/^@+/, '') !== (user.username || '') ||
     wa.trim() !== user.wa ||
     gameName.trim() !== user.gameName ||
     uid.trim() !== user.uid;
 
   const initials = (user.ign || user.gameName || 'GA').slice(0, 2).toUpperCase();
-  const subtitle = user.username ? `@${user.username}` : `+91 ${user.phone}`;
+  const subtitle = `+91 ${user.phone}`;
 
   const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -150,16 +199,11 @@ export function ProfileView({
     e.preventDefault();
     const cleanName = name.trim();
     const cleanGameName = (gameName.trim() || cleanName).slice(0, 40);
-    const cleanUsername = username.trim().toLowerCase().replace(/^@+/, '');
     const cleanWa = wa.replace(/\D/g, '').slice(0, 10);
     const cleanUid = uid.replace(/\D/g, '').slice(0, 12);
 
     if (!cleanName || cleanName.length > 40) {
       setFormError('Please enter a valid name (up to 40 characters).');
-      return;
-    }
-    if (cleanUsername && !/^[a-z0-9_.]{3,24}$/.test(cleanUsername)) {
-      setFormError('Username must be 3–24 chars (letters, numbers, _ or .).');
       return;
     }
     if (!/^\d{10}$/.test(cleanWa)) {
@@ -179,8 +223,7 @@ export function ProfileView({
         cleanUid,
         cleanGameName,
         cleanWa,
-        user.phone,
-        cleanUsername || undefined
+        user.phone
       );
       if (err) {
         setFormError(err);
@@ -295,29 +338,6 @@ export function ProfileView({
                 }}
                 placeholder="Your name"
                 className="w-full bg-transparent text-sm sm:text-[15px] font-semibold text-white placeholder-[#A49EBD]/45 focus:outline-none"
-              />
-            </div>
-          </label>
-
-          {/* Username */}
-          <label className="flex items-start gap-3.5 px-4 py-3.5 cursor-text focus-within:bg-[#9333EA]/[0.06] transition-colors">
-            <span className="w-9 h-9 rounded-full bg-[#0D0B14] border border-[#261C3B] flex items-center justify-center shrink-0 mt-0.5">
-              <AtSign className="w-4 h-4 text-[#C084FC]" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <span className="block text-[11px] font-medium text-[#A49EBD]">
-                Username
-              </span>
-              <input
-                type="text"
-                value={username}
-                maxLength={24}
-                onChange={(e) => {
-                  setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''));
-                  if (formError) setFormError('');
-                }}
-                placeholder="your_username"
-                className="w-full bg-transparent text-sm sm:text-[15px] font-semibold text-white placeholder-[#A49EBD]/45 font-[family-name:var(--font-mono)] focus:outline-none"
               />
             </div>
           </label>
@@ -511,8 +531,173 @@ export function ProfileView({
             <LogOut className="w-4 h-4" aria-hidden="true" />
             <span>Logout</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteConfirmText('');
+              setDeleteError('');
+              setDeleteModalOpen(true);
+            }}
+            className="w-full min-h-[44px] px-3.5 rounded-xl border border-rose-500/25 hover:border-rose-500/60 hover:bg-rose-500/10 text-rose-400 hover:text-rose-300 font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            <span>Delete Account</span>
+          </button>
         </div>
       </div>
+
+      {/* Permanent Account Deletion Modal / Bottom Sheet */}
+      <AnimatePresence>
+        {deleteModalOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-title"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
+          >
+            <motion.div
+              aria-hidden="true"
+              onClick={closeDeleteModal}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 bg-black/80 backdrop-blur-sm"
+            />
+
+            <motion.form
+              onSubmit={(e) => void handleConfirmDelete(e)}
+              initial={{ opacity: 0, y: 24, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.98 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="relative z-10 w-full sm:max-w-md bg-[#0D0B14] border-t sm:border border-[#261C3B] rounded-t-3xl sm:rounded-2xl max-h-[90dvh] flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.75)] overflow-hidden"
+            >
+              {/* Mobile Drag Handle */}
+              <div
+                aria-hidden="true"
+                className="sm:hidden w-10 h-1 rounded-full bg-[#32254D] mx-auto mt-3 shrink-0"
+              />
+
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3 border-b border-[#261C3B]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5 text-rose-400" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="delete-account-title"
+                      className="text-base sm:text-lg font-extrabold tracking-tight text-white"
+                    >
+                      Delete your account?
+                    </h2>
+                    <p className="text-xs text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums truncate">
+                      +91 {user.phone}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeDeleteModal}
+                  disabled={deleting}
+                  aria-label="Close delete account dialog"
+                  className="w-10 h-10 -mr-2 -mt-1 rounded-full flex items-center justify-center text-[#A49EBD] hover:text-white hover:bg-[#261C3B]/60 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="px-5 py-4 space-y-4 overflow-y-auto">
+                <p className="text-sm text-[#D6D0EB] leading-relaxed">
+                  Closing your Gamer Adda account is permanent and takes effect right away.
+                </p>
+
+                <div className="divide-y divide-[#261C3B] border-y border-[#261C3B] text-xs sm:text-[13px]">
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-[#D6D0EB]">Profile &amp; Free Fire UID</span>
+                    <span className="text-[#A49EBD] whitespace-nowrap">Removed</span>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-[#D6D0EB]">Wallet &amp; match history</span>
+                    <span className="text-[#A49EBD] whitespace-nowrap">Cleared</span>
+                  </div>
+                  <div className="py-2.5 flex items-center justify-between gap-4">
+                    <span className="text-[#D6D0EB]">Signed-in devices</span>
+                    <span className="text-[#A49EBD] whitespace-nowrap">Logged out</span>
+                  </div>
+                </div>
+
+                {coins > 0 && (
+                  <p
+                    role="note"
+                    className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-rose-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Current balance: <strong className="font-bold text-white tabular-nums">{coins.toLocaleString('en-IN')} Coins</strong> — cannot be recovered after deletion.
+                    </span>
+                  </p>
+                )}
+
+                <label className="block space-y-1.5">
+                  <span className="block text-xs font-semibold text-[#D6D0EB]">
+                    Enter <span className="font-[family-name:var(--font-mono)] text-rose-300">DELETE</span> to continue
+                  </span>
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    value={deleteConfirmText}
+                    onChange={(e) => {
+                      setDeleteConfirmText(e.target.value);
+                      if (deleteError) setDeleteError('');
+                    }}
+                    placeholder="DELETE"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07060B] border border-[#261C3B] focus:border-rose-500/70 focus:outline-none text-sm font-bold tracking-widest text-white placeholder-[#A49EBD]/40 font-[family-name:var(--font-mono)]"
+                  />
+                </label>
+
+                {deleteError && (
+                  <p
+                    role="alert"
+                    className="text-xs font-semibold text-rose-200 bg-rose-500/15 border border-rose-500/40 rounded-lg px-3 py-2"
+                  >
+                    {deleteError}
+                  </p>
+                )}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-[#261C3B] grid grid-cols-2 gap-3 shrink-0 bg-[#0D0B14]">
+                <button
+                  type="button"
+                  onClick={closeDeleteModal}
+                  disabled={deleting}
+                  className="min-h-[44px] px-4 rounded-xl border border-[#261C3B] hover:border-[#32254D] text-[#D6D0EB] hover:text-white text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  Keep Account
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canConfirmDelete}
+                  className={`min-h-[44px] px-4 rounded-xl text-sm font-bold transition-all whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                    canConfirmDelete
+                      ? 'bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white cursor-pointer shadow-[0_8px_24px_rgba(225,29,72,0.35)]'
+                      : 'bg-[#261C3B] text-[#A49EBD] cursor-not-allowed'
+                  }`}
+                >
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  <span>{deleting ? 'Deleting...' : 'Delete Account'}</span>
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
 
       {legalModal && (
         <LegalPage
