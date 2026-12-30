@@ -48,6 +48,7 @@ export default function App() {
     winningCoins,
     joinedIds,
     joinedPositions,
+    bookedSeats,
     transactions,
     matches,
     toast,
@@ -59,6 +60,7 @@ export default function App() {
     joinMatch,
     submitDepositRequest,
     redeemCoins,
+    submitBugReport,
   } = useBattleZoneState();
 
   const [activeTab, setActiveTab] = useState<NavTab>('Matches');
@@ -333,6 +335,8 @@ export default function App() {
             depositCoins={depositCoins}
             winningCoins={winningCoins}
             transactions={transactions}
+            playerName={user.gameName || user.ign}
+            playerUid={user.uid}
             txFilter={txFilter}
             onTxFilterChange={setTxFilter}
             onOpenAddCoins={openAddCoins}
@@ -420,12 +424,14 @@ export default function App() {
         depositCoins={depositCoins}
         winningCoins={winningCoins}
         supportWhatsapp={supportConfig.whatsapp}
+        bookedSeats={bookedSeats}
         getFilledSlots={getFilledSlots}
         onClose={closeModal}
         onOpenAddCoins={openAddCoins}
         onJoinMatch={joinMatch}
         onSubmitDeposit={submitDepositRequest}
         onRedeemCoins={redeemCoins}
+        onSubmitBugReport={submitBugReport}
         onSaveProfile={updateProfile}
       />
 

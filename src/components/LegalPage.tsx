@@ -83,7 +83,7 @@ const PRIVACY_SECTIONS: LegalSection[] = [
   {
     title: '1. Information We Collect',
     bullets: [
-      'Username and account details.',
+      'Account and profile details.',
       'Mobile number and email address (if provided).',
       'Free Fire Player ID (UID) and in-game name (IGN).',
       'Deposit and withdrawal transaction details.',

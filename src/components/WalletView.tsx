@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, ChevronRight } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronRight, Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { formatMatchTime } from '../data/tournaments';
 import type { TransactionKind, WalletTransaction } from '../types';
+import {
+  exportTransactionsCsv,
+  exportTransactionsPdf,
+} from '../utils/exportTransactions';
 import { CoinIcon } from './CoinIcon';
 
 interface WalletViewProps {
@@ -10,6 +14,8 @@ interface WalletViewProps {
   depositCoins: number;
   winningCoins: number;
   transactions: WalletTransaction[];
+  playerName: string;
+  playerUid: string;
   txFilter: 'All' | TransactionKind;
   onTxFilterChange: (filter: 'All' | TransactionKind) => void;
   onOpenAddCoins: () => void;
@@ -23,12 +29,17 @@ export function WalletView({
   depositCoins,
   winningCoins,
   transactions,
+  playerName,
+  playerUid,
   txFilter,
   onTxFilterChange,
   onOpenAddCoins,
   onOpenRedeem,
 }: WalletViewProps) {
   const [showAllOpen, setShowAllOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportNotice, setExportNotice] = useState('');
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const recentTransactions = transactions.slice(0, 3);
   const filteredTransactions = transactions.filter(
@@ -36,13 +47,62 @@ export function WalletView({
   );
 
   useEffect(() => {
-    if (!showAllOpen) return;
+    if (!showAllOpen) {
+      setExportMenuOpen(false);
+      setExportNotice('');
+      return;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowAllOpen(false);
+      if (e.key === 'Escape') {
+        if (exportMenuOpen) setExportMenuOpen(false);
+        else setShowAllOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showAllOpen]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showAllOpen, exportMenuOpen]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [exportMenuOpen]);
+
+  const handleExport = (format: 'pdf' | 'csv') => {
+    setExportMenuOpen(false);
+    if (filteredTransactions.length === 0) return;
+    const meta = {
+      playerName,
+      playerUid,
+      filter: txFilter,
+      totalCoins: coins,
+      depositCoins,
+      winningCoins,
+    };
+    try {
+      if (format === 'pdf') {
+        exportTransactionsPdf(filteredTransactions, meta);
+        setExportNotice('PDF statement download ho raha hai.');
+      } else {
+        exportTransactionsCsv(filteredTransactions, meta);
+        setExportNotice('CSV file download ho rahi hai.');
+      }
+      window.setTimeout(() => setExportNotice(''), 2500);
+    } catch {
+      setExportNotice('Export failed. Dobara try karein.');
+      window.setTimeout(() => setExportNotice(''), 3000);
+    }
+  };
 
   return (
     <section className="space-y-5">
@@ -214,15 +274,61 @@ export function WalletView({
                 <h2 className="font-[family-name:var(--font-display)] text-xl font-extrabold tracking-tight truncate">
                   All Transactions
                 </h2>
-                <span className="text-xs text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums shrink-0">
-                  {filteredTransactions.length} total
-                </span>
+                <div ref={exportMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    disabled={filteredTransactions.length === 0}
+                    aria-haspopup="menu"
+                    aria-expanded={exportMenuOpen}
+                    onClick={() => setExportMenuOpen((prev) => !prev)}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#0D0B14] border border-[#261C3B] hover:border-[#A855F7]/70 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#C084FC]" aria-hidden="true" />
+                    <span>Export</span>
+                  </button>
+
+                  {exportMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Export transactions"
+                      className="absolute right-0 mt-2 w-48 rounded-xl bg-[#0D0B14] border border-[#261C3B] shadow-[0_16px_40px_rgba(0,0,0,0.75)] p-1.5 z-30 space-y-1"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleExport('pdf')}
+                        className="w-full min-h-[38px] px-3 rounded-lg hover:bg-[#24123A] text-left text-xs font-semibold text-white inline-flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4 text-[#C084FC] shrink-0" aria-hidden="true" />
+                        <span>PDF Statement</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleExport('csv')}
+                        className="w-full min-h-[38px] px-3 rounded-lg hover:bg-[#24123A] text-left text-xs font-semibold text-white inline-flex items-center gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-[#C084FC] shrink-0" aria-hidden="true" />
+                        <span>CSV / Excel</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto">
               <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+                {exportNotice && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="text-xs font-semibold text-[#E9D5FF] bg-[#24123A] border border-[#A855F7]/50 rounded-xl px-3.5 py-2.5"
+                  >
+                    {exportNotice}
+                  </p>
+                )}
                 {/* Filter Tabs */}
                 <div
                   role="tablist"

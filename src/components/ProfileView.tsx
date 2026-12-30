@@ -139,18 +139,10 @@ export function ProfileView({
     }
   };
 
-  const winsCount = useMemo(() => {
-    const myNames = new Set(
-      [user.ign, user.gameName]
-        .map((n) => n.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    return matches.filter(
-      (m) =>
-        m.userRank === 1 ||
-        (m.winner ? myNames.has(m.winner.trim().toLowerCase()) : false)
-    ).length;
-  }, [matches, user.ign, user.gameName]);
+  const winsCount = useMemo(
+    () => matches.filter((m) => Boolean(joinedIds[m.id]) && m.userRank === 1).length,
+    [matches, joinedIds]
+  );
 
   const joinedMatchesCount = useMemo(
     () => Object.values(joinedIds).filter(Boolean).length,
@@ -327,7 +319,9 @@ export function ProfileView({
               <User className="w-4 h-4 text-[#C084FC]" aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1 space-y-0.5">
-              <span className="block text-[11px] font-medium text-[#A49EBD]">Name</span>
+              <span className="block text-[11px] font-medium text-[#A49EBD]">
+                Display name (IGN)
+              </span>
               <input
                 type="text"
                 value={name}
@@ -376,7 +370,7 @@ export function ProfileView({
             </span>
             <div className="min-w-0 flex-1 space-y-0.5">
               <span className="block text-[11px] font-medium text-[#A49EBD]">
-                Free Fire name
+                In-game name
               </span>
               <input
                 type="text"

@@ -14,13 +14,15 @@ export interface ServerStatePayload {
   joinedIds: Record<string, boolean>;
   joinedPositions: Record<string, number>;
   extraSlots: Record<string, number>;
+  bookedSeats?: Record<string, number[]>;
   transactions: WalletTransaction[];
   depositRequests: DepositRequest[];
   matches: TournamentMatch[];
 }
 
 export function useBattleZoneState() {
-  // Session token is held strictly in JS/React memory (never localStorage)
+  // Session token is held strictly in JS/React memory (never localStorage);
+  // HttpOnly cookie from server restores the session cleanly across refreshes.
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [depositCoins, setDepositCoins] = useState(0);
@@ -28,6 +30,7 @@ export function useBattleZoneState() {
   const [joinedIds, setJoinedIds] = useState<Record<string, boolean>>({});
   const [joinedPositions, setJoinedPositions] = useState<Record<string, number>>({});
   const [extraSlots, setExtraSlots] = useState<Record<string, number>>({});
+  const [bookedSeats, setBookedSeats] = useState<Record<string, number[]>>({});
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [depositRequests, setDepositRequests] = useState<DepositRequest[]>([]);
   const [matches, setMatches] = useState<TournamentMatch[]>(() => createInitialMatches());
@@ -40,6 +43,7 @@ export function useBattleZoneState() {
     setJoinedIds(payload.joinedIds || {});
     setJoinedPositions(payload.joinedPositions || {});
     setExtraSlots(payload.extraSlots || {});
+    setBookedSeats(payload.bookedSeats || {});
     setTransactions(Array.isArray(payload.transactions) ? payload.transactions : []);
     setDepositRequests(Array.isArray(payload.depositRequests) ? payload.depositRequests : []);
     if (Array.isArray(payload.matches)) {
@@ -55,6 +59,7 @@ export function useBattleZoneState() {
     setJoinedIds({});
     setJoinedPositions({});
     setExtraSlots({});
+    setBookedSeats({});
     setTransactions([]);
     setDepositRequests([]);
     setMatches(createInitialMatches());
@@ -63,11 +68,12 @@ export function useBattleZoneState() {
   const refreshState = useCallback(
     async (tokenOverride?: string) => {
       const token = tokenOverride ?? sessionToken;
-      if (!token) return;
+      if (!token && !user) return;
       try {
         const res = await fetch('/api/state', {
           cache: 'no-store',
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include',
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         });
         if (res.status === 401) {
           clearSession();
@@ -81,21 +87,41 @@ export function useBattleZoneState() {
         // Keep current view if transient network error occurs
       }
     },
-    [sessionToken, applyServerState, clearSession]
+    [sessionToken, user, applyServerState, clearSession]
   );
 
-  // Refresh authoritative server state periodically while active
-
+  // Restore session silently from HttpOnly cookie after browser refresh
   useEffect(() => {
-    if (!sessionToken) return;
-    void refreshState(sessionToken);
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch('/api/state', {
+          cache: 'no-store',
+          credentials: 'include',
+        });
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as ServerStatePayload;
+        if (!active || !data?.user?.phone) return;
+        applyServerState(data);
+      } catch {
+        // No active session or offline
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [applyServerState]);
+
+  // Refresh authoritative server state periodically while active
+  useEffect(() => {
+    if (!sessionToken && !user) return;
     const syncTimer = window.setInterval(() => {
-      void refreshState(sessionToken);
+      void refreshState(sessionToken ?? undefined);
     }, 15_000);
-    const onFocus = () => void refreshState(sessionToken);
+    const onFocus = () => void refreshState(sessionToken ?? undefined);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void refreshState(sessionToken);
+        void refreshState(sessionToken ?? undefined);
       }
     };
     window.addEventListener('focus', onFocus);
@@ -105,7 +131,7 @@ export function useBattleZoneState() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [sessionToken, refreshState]);
+  }, [sessionToken, user, refreshState]);
 
   useEffect(() => {
     if (!toast) return;
@@ -143,22 +169,22 @@ export function useBattleZoneState() {
   const logout = useCallback(() => {
     const token = sessionToken;
     clearSession();
-    if (token) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    }).catch(() => {});
   }, [sessionToken, clearSession]);
 
   const deleteAccount = useCallback(async (): Promise<string | null> => {
-    if (!sessionToken) return 'Please log in again.';
+    if (!sessionToken && !user) return 'Please log in again.';
     try {
       const res = await fetch('/api/auth/delete-account', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ confirm: 'DELETE' }),
       });
@@ -176,7 +202,7 @@ export function useBattleZoneState() {
     } catch {
       return 'Unable to reach server. Please try again.';
     }
-  }, [sessionToken, clearSession]);
+  }, [sessionToken, user, clearSession]);
 
   const updateProfile = useCallback(
     async (
@@ -186,13 +212,14 @@ export function useBattleZoneState() {
       wa: string,
       phone: string
     ): Promise<string | null> => {
-      if (!sessionToken) return 'Please log in again.';
+      if (!sessionToken && !user) return 'Please log in again.';
       try {
         const res = await fetch('/api/profile', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${sessionToken}`,
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
           },
           body: JSON.stringify({ ign, uid, gameName, wa, phone }),
         });
@@ -214,7 +241,7 @@ export function useBattleZoneState() {
         return 'Unable to reach server. Please try again.';
       }
     },
-    [sessionToken, applyServerState, clearSession]
+    [sessionToken, user, applyServerState, clearSession]
   );
 
   const joinMatch = useCallback(
@@ -222,13 +249,14 @@ export function useBattleZoneState() {
       match: TournamentMatch,
       position?: number
     ): Promise<{ ok: boolean; err?: string }> => {
-      if (!sessionToken) return { ok: false, err: 'Please log in again.' };
+      if (!sessionToken && !user) return { ok: false, err: 'Please log in again.' };
       try {
         const res = await fetch('/api/matches/join', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${sessionToken}`,
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
           },
           body: JSON.stringify({ matchId: match.id, position }),
         });
@@ -254,7 +282,7 @@ export function useBattleZoneState() {
         return { ok: false, err: 'Unable to reach server. Please try again.' };
       }
     },
-    [sessionToken, applyServerState, clearSession]
+    [sessionToken, user, applyServerState, clearSession]
   );
 
   const submitDepositRequest = useCallback(
@@ -263,13 +291,14 @@ export function useBattleZoneState() {
       payMethod: 'GPay' | 'PhonePe' | 'FamPay',
       utr: string
     ): Promise<{ ok: boolean; err?: string }> => {
-      if (!sessionToken) return { ok: false, err: 'Please log in again.' };
+      if (!sessionToken && !user) return { ok: false, err: 'Please log in again.' };
       try {
         const res = await fetch('/api/deposits', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${sessionToken}`,
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
           },
           body: JSON.stringify({ amount: coinsAmount, payMethod, utr }),
         });
@@ -291,18 +320,19 @@ export function useBattleZoneState() {
         return { ok: false, err: 'Unable to reach server. Please try again.' };
       }
     },
-    [sessionToken, applyServerState, clearSession]
+    [sessionToken, user, applyServerState, clearSession]
   );
 
   const redeemCoins = useCallback(
     async (amountStr: string, via: string, upi: string): Promise<string | null> => {
-      if (!sessionToken) return 'Please log in again.';
+      if (!sessionToken && !user) return 'Please log in again.';
       try {
         const res = await fetch('/api/withdrawals', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${sessionToken}`,
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
           },
           body: JSON.stringify({ amount: amountStr, via, upi }),
         });
@@ -325,7 +355,43 @@ export function useBattleZoneState() {
         return 'Unable to reach server. Please try again.';
       }
     },
-    [sessionToken, applyServerState, clearSession]
+    [sessionToken, user, applyServerState, clearSession]
+  );
+
+  const submitBugReport = useCallback(
+    async (
+      category: string,
+      details: string
+    ): Promise<{ ok: boolean; reportId?: string; err?: string }> => {
+      if (!sessionToken && !user) return { ok: false, err: 'Please log in again.' };
+      try {
+        const res = await fetch('/api/bug-reports', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+          },
+          body: JSON.stringify({ category, details }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          reportId?: string;
+          error?: string;
+        };
+        if (res.status === 401) {
+          clearSession();
+          return { ok: false, err: 'Session expired. Please log in again.' };
+        }
+        if (!res.ok || !data.ok) {
+          return { ok: false, err: data.error || 'Could not save bug report.' };
+        }
+        return { ok: true, reportId: data.reportId };
+      } catch {
+        return { ok: false, err: 'Unable to reach server. Please try again.' };
+      }
+    },
+    [sessionToken, user, clearSession]
   );
 
   return {
@@ -335,6 +401,7 @@ export function useBattleZoneState() {
     winningCoins,
     joinedIds,
     joinedPositions,
+    bookedSeats,
     transactions,
     depositRequests,
     matches,
@@ -349,5 +416,6 @@ export function useBattleZoneState() {
     joinMatch,
     submitDepositRequest,
     redeemCoins,
+    submitBugReport,
   };
 }

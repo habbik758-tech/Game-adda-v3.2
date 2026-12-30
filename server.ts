@@ -130,6 +130,24 @@ interface SupportConfig {
   updatedAt: number;
 }
 
+interface BugReportRecord {
+  id: string;
+  category: 'Match / Room' | 'Wallet / Coins' | 'UI / Glitch' | 'Other';
+  details: string;
+  userIgn: string;
+  userUid: string;
+  phoneMasked: string;
+  ownerPhone: string;
+  createdAt: number;
+  status: 'Open' | 'Resolved';
+}
+
+interface UserMatchResult {
+  rank: number;
+  kills: number;
+  wonCoins: number;
+}
+
 const MINUTE_MS = 60_000;
 const QUARTER_HOUR_MS = 15 * MINUTE_MS;
 const HALF_HOUR_MS = 30 * MINUTE_MS;
@@ -138,7 +156,7 @@ const WINDOW_30_MIN = 30 * MINUTE_MS;
 const BLOCK_10_MIN = 10 * MINUTE_MS;
 const BLOCK_15_MIN = 15 * MINUTE_MS;
 
-const USER_SESSION_TTL_MS = 24 * 60 * MINUTE_MS;
+const USER_SESSION_TTL_MS = 7 * 24 * 60 * MINUTE_MS;
 const ADMIN_SESSION_TTL_MS = 2 * 60 * MINUTE_MS;
 
 const MAX_TOKEN_PER_IP = 30;
@@ -177,6 +195,8 @@ const userWallets = new Map<string, UserWalletState>();
 const globalDepositRequests = new Map<string, DepositRequest>();
 const extraSlots: Record<string, number> = {};
 const bookedSeatPositions = new Map<string, Set<number>>();
+const userMatchResults = new Map<string, Map<string, UserMatchResult>>();
+const bugReports: BugReportRecord[] = [];
 const otpStore = new Map<string, OtpRecord>();
 const userSessions = new Map<string, SessionRecord>();
 const adminSessions = new Map<string, SessionRecord>();
@@ -207,6 +227,7 @@ const phoneProfileHits = new Map<string, number[]>();
 const phoneJoinHits = new Map<string, number[]>();
 const phoneDepositHits = new Map<string, number[]>();
 const phoneWithdrawalHits = new Map<string, number[]>();
+const phoneBugHits = new Map<string, number[]>();
 const ipGlobalApiHits = new Map<string, number[]>();
 const phoneVerifyBlockUntil = new Map<string, number>();
 
@@ -494,20 +515,20 @@ function createFreshWallet(): UserWalletState {
 function seedDemoWallet(phone: string): UserWalletState {
   const nowMs = Date.now();
   const wallet: UserWalletState = {
-    depositCoins: 10000,
-    winningCoins: 0,
+    depositCoins: 0,
+    winningCoins: 500,
     joinedIds: { m6: true },
     joinedPositions: { m6: 24 },
     transactions: [
       {
-        id: `tx-credit-${nowMs}`,
+        id: `tx-prize-${nowMs}`,
         kind: 'Credit',
-        text: 'Deposit Coins Added',
-        amt: '+10,000 Coins',
+        text: 'Prize: Squad Showdown',
+        amt: '+500 Coins',
         status: 'Success',
-        createdAt: nowMs,
-        coinBucket: 'Deposit',
-        amountCoins: 10000,
+        createdAt: nowMs - 15 * MINUTE_MS,
+        coinBucket: 'Winning',
+        amountCoins: 500,
         ownerPhone: phone,
       },
     ],
@@ -534,6 +555,7 @@ const DEMO_PHONE = '9999900000';
 function sanitizeMatchesForUser(wallet: UserWalletState, phone: string): ServerMatch[] {
   const now = Date.now();
   ensureServerUpcomingMatches(now);
+  const perUserResults = userMatchResults.get(phone);
   return serverMatches.map((m) => {
     const isJoined = Boolean(wallet.joinedIds[m.id]);
     const isRoomUnlocked =
@@ -541,7 +563,15 @@ function sanitizeMatchesForUser(wallet: UserWalletState, phone: string): ServerM
       !m.winner &&
       now >= m.at - ROOM_UNLOCK_WINDOW_MS &&
       now < m.at + MATCH_DURATION_MS;
-    if (isRoomUnlocked) return { ...m };
+    const savedResult = perUserResults?.get(m.id);
+    if (isRoomUnlocked) {
+      return {
+        ...m,
+        ...(savedResult
+          ? { userRank: savedResult.rank, userKills: savedResult.kills, userWonCoins: savedResult.wonCoins }
+          : {}),
+      };
+    }
     const {
       room: _room,
       pass: _pass,
@@ -550,12 +580,20 @@ function sanitizeMatchesForUser(wallet: UserWalletState, phone: string): ServerM
       userWonCoins,
       ...publicMatch
     } = m;
+    if (isJoined && savedResult) {
+      return {
+        ...publicMatch,
+        userRank: savedResult.rank,
+        userKills: savedResult.kills,
+        userWonCoins: savedResult.wonCoins,
+      };
+    }
     if (isJoined && phone === DEMO_PHONE && m.id === 'm6') {
       return {
         ...publicMatch,
         userRank: userRank ?? 4,
-        userKills: userKills ?? 0,
-        userWonCoins: userWonCoins ?? 0,
+        userKills: userKills ?? 2,
+        userWonCoins: userWonCoins ?? 500,
       };
     }
     if (isJoined && (userRank !== undefined || userKills !== undefined || userWonCoins !== undefined)) {
@@ -575,6 +613,10 @@ function buildUserStatePayload(phone: string) {
     createdAt: Date.now(),
   };
   const wallet = getOrCreateWallet(phone);
+  const bookedSeats: Record<string, number[]> = {};
+  for (const [mId, seatSet] of bookedSeatPositions.entries()) {
+    if (seatSet.size > 0) bookedSeats[mId] = Array.from(seatSet);
+  }
   return {
     user,
     depositCoins: wallet.depositCoins,
@@ -582,6 +624,7 @@ function buildUserStatePayload(phone: string) {
     joinedIds: wallet.joinedIds,
     joinedPositions: wallet.joinedPositions,
     extraSlots: { ...extraSlots },
+    bookedSeats,
     transactions: wallet.transactions.map(({ ownerPhone: _o, amountCoins: _a, ...tx }) => tx),
     depositRequests: wallet.depositRequests.map(({ ownerPhone: _o, ...r }) => r),
     matches: sanitizeMatchesForUser(wallet, phone),
@@ -672,13 +715,74 @@ function issueSession(
   return rawToken;
 }
 
+const USER_SESSION_COOKIE = 'ga_session';
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+  const cookies: Record<string, string> = Object.create(null) as Record<string, string>;
+  if (!header) return cookies;
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key !== USER_SESSION_COOKIE) continue;
+    const val = part.slice(eqIdx + 1).trim();
+    if (!val || val.length > 256) continue;
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      // Ignore malformed percent-encoding in cookie header
+    }
+  }
+  return cookies;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
+  return Boolean(req.secure || proto.split(',')[0].trim() === 'https');
+}
+
+function setUserSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(USER_SESSION_TTL_MS / 1000);
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${USER_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    https ? 'SameSite=None' : 'SameSite=Lax',
+    ...(https ? ['Secure', 'Partitioned'] : []),
+  ];
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearUserSessionCookie(req: Request, res: Response): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${USER_SESSION_COOKIE}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+    ...(https ? ['Secure', 'Partitioned'] : []),
+  ];
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: Request): string {
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
   return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 }
 
+function extractUserToken(req: Request): string {
+  const bearer = extractBearerToken(req);
+  if (bearer) return bearer;
+  const cookies = parseCookies(req);
+  return cookies[USER_SESSION_COOKIE] || '';
+}
+
 function requireUserSession(req: Request, res: Response): SessionRecord | null {
-  const token = extractBearerToken(req);
+  const token = extractUserToken(req);
   if (!token) {
     res.status(401).json({ error: 'Authentication required. Please log in again.' });
     return null;
@@ -687,6 +791,7 @@ function requireUserSession(req: Request, res: Response): SessionRecord | null {
   const session = userSessions.get(key);
   if (!session || session.role !== 'user' || session.expiresAt <= Date.now()) {
     userSessions.delete(key);
+    clearUserSessionCookie(req, res);
     res.status(401).json({ error: 'Session expired. Please log in again.' });
     return null;
   }
@@ -1009,6 +1114,7 @@ const cleanupTimer = setInterval(() => {
     [phoneJoinHits, WINDOW_10_MIN],
     [phoneDepositHits, WINDOW_10_MIN],
     [phoneWithdrawalHits, WINDOW_10_MIN],
+    [phoneBugHits, WINDOW_10_MIN],
     [ipGlobalApiHits, MINUTE_MS],
     [ipSuspiciousStrikes, WINDOW_10_MIN],
     [deviceSuspiciousStrikes, WINDOW_10_MIN],
@@ -1072,17 +1178,23 @@ async function startServer() {
     next();
   });
 
-  // Global per-IP API rate limit + cross-origin state-change protection
+  // Global per-IP API rate limit, no-store caching, & cross-origin state-change protection
   app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
     const ip = getClientIp(req);
     const limit = checkRateLimit(ipGlobalApiHits, ip, MAX_GLOBAL_API_PER_MIN, MINUTE_MS);
     if (limit.limited) {
       res.setHeader('Retry-After', String(limit.retryAfterSec));
-      res.setHeader('Cache-Control', 'no-store');
       return res.status(429).json({ error: 'Too many requests. Please slow down.' });
     }
 
     if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+      const fetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : '';
+      if (fetchSite === 'cross-site') {
+        const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
+        recordSuspiciousActivity(ip, deviceId, 'cross_site_fetch_blocked', `Blocked cross-site ${req.method} via Sec-Fetch-Site`);
+        return res.status(403).json({ error: 'Cross-site request blocked.' });
+      }
       const origin = req.headers.origin;
       if (typeof origin === 'string' && origin.length > 0) {
         try {
@@ -1093,11 +1205,9 @@ async function startServer() {
           if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
             const deviceId = sanitizeDeviceId(req.headers['x-device-id']);
             recordSuspiciousActivity(ip, deviceId, 'cross_origin_mutation', `Blocked cross-origin ${req.method} from ${originHost}`);
-            res.setHeader('Cache-Control', 'no-store');
             return res.status(403).json({ error: 'Cross-origin request blocked.' });
           }
         } catch {
-          res.setHeader('Cache-Control', 'no-store');
           return res.status(403).json({ error: 'Invalid Origin header.' });
         }
       }
@@ -1206,6 +1316,8 @@ async function startServer() {
       if (registeredUids.has(uid)) {
         return res.status(409).json({ error: 'This Free Fire UID is already registered to another account.' });
       }
+    } else if (!registrations.has(phone)) {
+      return res.status(404).json({ error: 'Yeh mobile number registered nahi hai. Pehle Sign Up karein.' });
     }
 
     const botCheck = await verifyBotCheck(body);
@@ -1390,6 +1502,7 @@ async function startServer() {
       registeredUids.set(record.uid, phone);
       userWallets.set(phone, createFreshWallet());
       const sessionToken = issueSession(userSessions, phone, 'user', USER_SESSION_TTL_MS);
+      setUserSessionCookie(req, res, sessionToken);
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
         ok: true,
@@ -1402,31 +1515,25 @@ async function startServer() {
 
     const existingUser = registrations.get(phone);
     if (!existingUser) {
-      const placeholderUser: RegistrationRecord = {
-        phone,
-        ign: 'Player',
-        uid: '',
-        gameName: 'Player',
-        wa: phone,
-        createdAt: now,
-      };
-      registrations.set(phone, placeholderUser);
+      return res.status(404).json({ error: 'Yeh account abhi registered nahi hai. Pehle Sign Up karein.' });
     }
     getOrCreateWallet(phone);
     const sessionToken = issueSession(userSessions, phone, 'user', USER_SESSION_TTL_MS);
+    setUserSessionCookie(req, res, sessionToken);
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       ok: true,
       isNewAccount: false,
-      user: registrations.get(phone)!,
+      user: existingUser,
       sessionToken,
       state: buildUserStatePayload(phone),
     });
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    const token = extractBearerToken(req);
+    const token = extractUserToken(req);
     if (token) userSessions.delete(sha256Hex(token));
+    clearUserSessionCookie(req, res);
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true });
   });
@@ -1495,9 +1602,10 @@ async function startServer() {
       }
     }
 
-    // Erase registration, wallet, OTP, and phone-scoped rate limits
+    // Erase registration, wallet, results, OTP, and phone-scoped rate limits
     registrations.delete(phone);
     userWallets.delete(phone);
+    userMatchResults.delete(phone);
     otpStore.delete(phone);
     phoneOtpSendHits.delete(phone);
     phoneProfileHits.delete(phone);
@@ -1505,12 +1613,14 @@ async function startServer() {
     phoneJoinHits.delete(phone);
     phoneDepositHits.delete(phone);
     phoneWithdrawalHits.delete(phone);
+    phoneBugHits.delete(phone);
     phoneVerifyBlockUntil.delete(phone);
 
     // Revoke every active session for this account across all devices
     for (const [sessionKey, s] of userSessions.entries()) {
       if (s.phone === phone) userSessions.delete(sessionKey);
     }
+    clearUserSessionCookie(req, res);
 
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ ok: true });
@@ -1544,6 +1654,7 @@ async function startServer() {
       seedDemoWallet(demoPhone);
     }
     const sessionToken = issueSession(userSessions, demoPhone, 'user', USER_SESSION_TTL_MS);
+    setUserSessionCookie(req, res, sessionToken);
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       ok: true,
@@ -1833,6 +1944,49 @@ async function startServer() {
     return res.status(200).json({ ok: true, state: buildUserStatePayload(session.phone) });
   });
 
+  app.post('/api/bug-reports', (req, res) => {
+    const session = requireUserSession(req, res);
+    if (!session) return;
+    const limit = checkRateLimit(phoneBugHits, session.phone, 5, WINDOW_10_MIN);
+    if (limit.limited) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many bug reports. Please wait a few minutes.' });
+    }
+    const body = (req.body ?? {}) as { category?: unknown; details?: unknown };
+    const allowedCategories = new Set(['Match / Room', 'Wallet / Coins', 'UI / Glitch', 'Other']);
+    const category =
+      typeof body.category === 'string' && allowedCategories.has(body.category)
+        ? (body.category as BugReportRecord['category'])
+        : null;
+    const details = typeof body.details === 'string' ? body.details.trim() : '';
+
+    if (!category) {
+      return res.status(400).json({ error: 'Valid bug category chunein.' });
+    }
+    if (details.length < 10 || details.length > 500 || hasUnsafeChars(details)) {
+      return res.status(400).json({ error: '10 se 500 valid characters me bug detail likhein.' });
+    }
+
+    const user = registrations.get(session.phone);
+    const reportId = `bug-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const record: BugReportRecord = {
+      id: reportId,
+      category,
+      details,
+      userIgn: user?.gameName || user?.ign || 'Player',
+      userUid: user?.uid || '',
+      phoneMasked: maskPhone(session.phone),
+      ownerPhone: session.phone,
+      createdAt: Date.now(),
+      status: 'Open',
+    };
+    bugReports.unshift(record);
+    if (bugReports.length > 200) bugReports.length = 200;
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({ ok: true, reportId });
+  });
+
   // ---------- PUBLIC SUPPORT CONFIG ROUTE ----------
   app.get('/api/support-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1936,9 +2090,191 @@ async function startServer() {
     return res.status(200).json({
       depositRequests: deposits,
       transactions: withdrawals,
+      bugReports: bugReports.map(({ ownerPhone: _o, ...r }) => r),
       supportConfig,
       alertCount: securityAlerts.length,
     });
+  });
+
+  app.get('/api/admin/matches', (req, res) => {
+    if (!requireAdminSession(req, res)) return;
+    ensureServerUpcomingMatches(Date.now());
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      matches: serverMatches.map((m) => ({
+        ...m,
+        extraFilled: extraSlots[m.id] || 0,
+        bookedSeats: Array.from(bookedSeatPositions.get(m.id) ?? []),
+      })),
+    });
+  });
+
+  app.post('/api/admin/matches', (req, res) => {
+    if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const code = typeof body.code === 'string' ? body.code.trim() : `#${crypto.randomInt(100, 999)}`;
+    const mode = body.mode;
+    const map = typeof body.map === 'string' ? body.map.trim() : '';
+    const prizeCoins = typeof body.prizeCoins === 'number' ? body.prizeCoins : Number(body.prizeCoins);
+    const coins = typeof body.coins === 'number' ? body.coins : Number(body.coins);
+    const perKillCoins = body.perKillCoins === undefined ? 0 : Number(body.perKillCoins);
+    const slots = typeof body.slots === 'number' ? body.slots : Number(body.slots);
+    const at = typeof body.at === 'number' ? body.at : Number(body.at);
+    const room = typeof body.room === 'string' ? body.room.trim() : '';
+    const pass = typeof body.pass === 'string' ? body.pass.trim() : '';
+
+    const allowedModes = new Set(['Solo', 'Duo', 'Squad', 'Clash Squad']);
+    if (!title || title.length > 60 || hasUnsafeChars(title)) {
+      return res.status(400).json({ error: 'Valid match title (1–60 chars) required.' });
+    }
+    if (!allowedModes.has(String(mode))) {
+      return res.status(400).json({ error: 'Invalid match mode.' });
+    }
+    if (!map || map.length > 30 || hasUnsafeChars(map)) {
+      return res.status(400).json({ error: 'Valid map name required.' });
+    }
+    if (!Number.isSafeInteger(prizeCoins) || prizeCoins < 0 || prizeCoins > 10_000_000) {
+      return res.status(400).json({ error: 'Invalid prizeCoins value.' });
+    }
+    if (!Number.isSafeInteger(coins) || coins < 0 || coins > 100_000) {
+      return res.status(400).json({ error: 'Invalid entry coins value.' });
+    }
+    if (!Number.isSafeInteger(perKillCoins) || perKillCoins < 0 || perKillCoins > 100_000) {
+      return res.status(400).json({ error: 'Invalid perKillCoins value.' });
+    }
+    if (!Number.isSafeInteger(slots) || slots < 2 || slots > 100) {
+      return res.status(400).json({ error: 'Slots must be between 2 and 100.' });
+    }
+    if (!Number.isSafeInteger(at) || at <= Date.now() - MINUTE_MS) {
+      return res.status(400).json({ error: 'Match start time must be in the future.' });
+    }
+    if ((room && (room.length > 24 || hasUnsafeChars(room))) || (pass && (pass.length > 24 || hasUnsafeChars(pass)))) {
+      return res.status(400).json({ error: 'Invalid room ID or password.' });
+    }
+
+    const newMatch: ServerMatch = {
+      id: `m-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      code: code.slice(0, 8),
+      title,
+      mode: mode as ServerMatch['mode'],
+      map,
+      prizeCoins,
+      coins,
+      perKillCoins,
+      at,
+      slots,
+      filled: 0,
+      ...(room ? { room } : {}),
+      ...(pass ? { pass } : {}),
+    };
+    serverMatches.unshift(newMatch);
+    return res.status(201).json({ ok: true, match: newMatch });
+  });
+
+  app.patch('/api/admin/matches/:id', (req, res) => {
+    if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!MATCH_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid match ID.' });
+    }
+    const match = serverMatches.find((m) => m.id === req.params.id);
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found.' });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof body.room === 'string') {
+      const room = body.room.trim();
+      if (room.length > 24 || hasUnsafeChars(room)) return res.status(400).json({ error: 'Invalid room ID.' });
+      match.room = room || undefined;
+    }
+    if (typeof body.pass === 'string') {
+      const pass = body.pass.trim();
+      if (pass.length > 24 || hasUnsafeChars(pass)) return res.status(400).json({ error: 'Invalid room password.' });
+      match.pass = pass || undefined;
+    }
+    if (typeof body.at === 'number' && Number.isSafeInteger(body.at) && body.at > 0) {
+      match.at = body.at;
+    }
+    if (typeof body.prizeCoins === 'number' && Number.isSafeInteger(body.prizeCoins) && body.prizeCoins >= 0 && body.prizeCoins <= 10_000_000) {
+      match.prizeCoins = body.prizeCoins;
+    }
+    if (typeof body.coins === 'number' && Number.isSafeInteger(body.coins) && body.coins >= 0 && body.coins <= 100_000) {
+      match.coins = body.coins;
+    }
+    return res.status(200).json({ ok: true, match });
+  });
+
+  app.post('/api/admin/matches/:id/result', (req, res) => {
+    if (!requireAdminSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    if (!MATCH_ID_RE.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid match ID.' });
+    }
+    const match = serverMatches.find((m) => m.id === req.params.id);
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found.' });
+    }
+    const body = (req.body ?? {}) as {
+      winner?: unknown;
+      kills?: unknown;
+      results?: unknown;
+    };
+    const winner = typeof body.winner === 'string' ? body.winner.trim() : '';
+    const kills = typeof body.kills === 'number' ? body.kills : Number(body.kills ?? 0);
+    if (!winner || winner.length > 50 || hasUnsafeChars(winner)) {
+      return res.status(400).json({ error: 'Valid winner name required.' });
+    }
+    if (!Number.isSafeInteger(kills) || kills < 0 || kills > 200) {
+      return res.status(400).json({ error: 'Invalid winner kills count.' });
+    }
+    match.winner = winner;
+    match.kills = kills;
+
+    let creditedCount = 0;
+    if (Array.isArray(body.results)) {
+      if (body.results.length > 100) {
+        return res.status(400).json({ error: 'Maximum 100 player results allowed per match.' });
+      }
+      for (const entry of body.results) {
+        if (!entry || typeof entry !== 'object') continue;
+        const r = entry as Record<string, unknown>;
+        const phone = typeof r.phone === 'string' ? r.phone.trim() : '';
+        const rank = typeof r.rank === 'number' && Number.isSafeInteger(r.rank) && r.rank >= 1 && r.rank <= 100 ? r.rank : 0;
+        const uKills = typeof r.kills === 'number' && Number.isSafeInteger(r.kills) && r.kills >= 0 && r.kills <= 100 ? r.kills : 0;
+        const wonCoins = typeof r.wonCoins === 'number' && Number.isSafeInteger(r.wonCoins) && r.wonCoins >= 0 && r.wonCoins <= 1_000_000 ? r.wonCoins : 0;
+        if (!/^[6-9]\d{9}$/.test(phone) || !rank) continue;
+
+        let mapForUser = userMatchResults.get(phone);
+        if (!mapForUser) {
+          mapForUser = new Map<string, UserMatchResult>();
+          userMatchResults.set(phone, mapForUser);
+        }
+        const prev = mapForUser.get(match.id);
+        mapForUser.set(match.id, { rank, kills: uKills, wonCoins });
+
+        // Credit winning coins only on first result credit (idempotent against re-submit)
+        if (!prev && wonCoins > 0) {
+          const wallet = getOrCreateWallet(phone);
+          wallet.winningCoins += wonCoins;
+          wallet.transactions.unshift({
+            id: `tx-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+            kind: 'Credit',
+            text: `Prize: ${match.title} (#${rank})`,
+            amt: `+${wonCoins.toLocaleString('en-IN')} Coins`,
+            amountCoins: wonCoins,
+            status: 'Success',
+            createdAt: Date.now(),
+            coinBucket: 'Winning',
+            ownerPhone: phone,
+          });
+          creditedCount += 1;
+        }
+      }
+    }
+
+    return res.status(200).json({ ok: true, match, creditedCount });
   });
 
   app.post('/api/admin/support-config', (req, res) => {
@@ -2143,7 +2479,7 @@ async function startServer() {
             } else if (relPath.endsWith('.webmanifest')) {
               res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
               res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-            } else if (relPath.startsWith('assets/') && !relPath.startsWith('assets/aistudio/')) {
+            } else if (relPath.startsWith('assets/')) {
               // Content-hashed Vite bundles (JS/CSS/images): instant load & auto cache-bust on every update
               res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             } else {

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  BadgeCheck,
   Check,
   CheckCircle2,
   Clock,
   Gamepad2,
   RefreshCw,
-  ShieldCheck,
   Smartphone,
   UserPlus,
   Zap,
@@ -299,6 +299,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     try {
       const res = await fetch('/api/auth/verify-otp', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Device-Id': deviceId,
@@ -363,6 +364,7 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
     try {
       const res = await fetch('/api/auth/demo-login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'X-Device-Id': deviceId },
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -748,7 +750,9 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
                   {!smsConfigured && (
                     <div className="space-y-2">
                       <p className="text-[11px] text-[#A49EBD] bg-[#07060B] border border-[#261C3B] rounded-lg px-3 py-1.5">
-                        SMS delivery is not connected on the server yet. OTP codes are never sent to the app UI or API response.
+                        {demoOtp
+                          ? 'SMS gateway abhi connect nahi hai — preview testing ke liye Demo OTP neeche dikhaya gaya hai.'
+                          : 'SMS delivery is not connected on the server yet.'}
                       </p>
                       {demoOtp && expiresInSec > 0 && (
                         <div className="flex items-center justify-between gap-2 bg-[#9333EA]/15 border border-[#A855F7]/45 rounded-lg px-3 py-2">
@@ -880,12 +884,12 @@ export function AuthScreen({ onDone }: AuthScreenProps) {
             </form>
 
             <div className="flex items-start gap-2 pt-3 border-t border-[#261C3B] text-xs text-[#A49EBD]">
-              <ShieldCheck
+              <BadgeCheck
                 className="w-4 h-4 shrink-0 text-[#C084FC] mt-0.5"
                 aria-hidden="true"
               />
               <p>
-                Independent esports tournament platform. Not affiliated with or endorsed by Garena.
+                Fair-play verified tournaments. Secure login &amp; transparent payouts.
               </p>
             </div>
           </div>

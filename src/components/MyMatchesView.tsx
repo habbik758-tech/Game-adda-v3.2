@@ -33,6 +33,7 @@ export const MyMatchesView = memo(function MyMatchesView({
 }: MyMatchesViewProps) {
   const now = useLiveClock(1000);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState('');
   const [filter, setFilter] = useState<MyMatchFilter>('All');
 
   const myMatches = matches
@@ -52,12 +53,14 @@ export const MyMatchesView = memo(function MyMatchesView({
   });
 
   const handleCopy = async (label: string, value: string) => {
+    setCopyError('');
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(label);
       window.setTimeout(() => setCopiedKey((prev) => (prev === label ? null : prev)), 2000);
     } catch {
-      // Clipboard may be restricted in some environments
+      setCopyError('Copy blocked — Room ID/Password ko select karke manually copy karein.');
+      window.setTimeout(() => setCopyError(''), 3000);
     }
   };
 
@@ -67,7 +70,7 @@ export const MyMatchesView = memo(function MyMatchesView({
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h1 className="font-[family-name:var(--font-display)] text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            My Contested Matches
+            My Matches
           </h1>
           <p className="text-xs sm:text-sm text-[#A49EBD]">
             Room ID aur Password match se 10 min pehle khulta hai; match ke baad yahin result dikhta hai.
@@ -76,7 +79,7 @@ export const MyMatchesView = memo(function MyMatchesView({
 
         <div
           role="tablist"
-          aria-label="Filter contested matches"
+          aria-label="Filter my matches"
           className="inline-flex p-1 bg-[#0D0B14] border border-[#261C3B] rounded-xl self-start"
         >
           {FILTER_TABS.map((tab) => {
@@ -100,6 +103,15 @@ export const MyMatchesView = memo(function MyMatchesView({
           })}
         </div>
       </div>
+
+      {copyError && (
+        <p
+          role="alert"
+          className="text-xs font-semibold text-[#F0ABFC] bg-[#9333EA]/15 border border-[#A855F7]/40 rounded-xl px-3.5 py-2.5"
+        >
+          {copyError}
+        </p>
+      )}
 
       {myMatches.length === 0 ? (
         <div className="bg-[#0D0B14] border border-[#261C3B] rounded-2xl p-8 text-center space-y-4">

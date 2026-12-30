@@ -12,7 +12,6 @@ import {
   Loader2,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Trophy,
   Wallet,
   X,
@@ -37,6 +36,7 @@ interface ActionSheetModalProps {
   depositCoins: number;
   winningCoins: number;
   supportWhatsapp: string;
+  bookedSeats?: Record<string, number[]>;
   getFilledSlots: (match: TournamentMatch) => number;
   onClose: () => void;
   onOpenAddCoins: () => void;
@@ -47,6 +47,10 @@ interface ActionSheetModalProps {
     utr: string
   ) => Promise<{ ok: boolean; err?: string }>;
   onRedeemCoins: (amt: string, via: string, upi: string) => Promise<string | null>;
+  onSubmitBugReport: (
+    category: string,
+    details: string
+  ) => Promise<{ ok: boolean; reportId?: string; err?: string }>;
   onSaveProfile: (
     ign: string,
     uid: string,
@@ -56,17 +60,28 @@ interface ActionSheetModalProps {
   ) => Promise<string | null>;
 }
 
-function getTakenPositions(match: TournamentMatch, totalFilled: number): Set<number> {
+function getTakenPositions(
+  match: TournamentMatch,
+  serverBooked: number[] = []
+): Set<number> {
   const total = Math.max(1, match.slots);
-  const count = Math.min(total, Math.max(0, totalFilled));
-  const indices = Array.from({ length: total }, (_, i) => i + 1);
+  const taken = new Set<number>();
 
-  // Deterministic pseudo-random shuffle seeded by match id so booked seats match screenshot pattern
+  // Always lock every seat actually booked by real players on the server
+  for (const pos of serverBooked) {
+    if (Number.isInteger(pos) && pos >= 1 && pos <= total) {
+      taken.add(pos);
+    }
+  }
+
+  // Deterministic baseline seats seeded strictly by match id & baseline match.filled
+  // so seats never jump around when other real players join
+  const baselineCount = Math.min(total, Math.max(0, match.filled));
+  const indices = Array.from({ length: total }, (_, i) => i + 1);
   let seed = 0;
   for (let i = 0; i < match.id.length; i += 1) {
     seed = (seed * 31 + match.id.charCodeAt(i)) % 1000003;
   }
-
   for (let i = indices.length - 1; i > 0; i -= 1) {
     seed = (seed * 16807 + 7) % 2147483647;
     const j = seed % (i + 1);
@@ -74,8 +89,12 @@ function getTakenPositions(match: TournamentMatch, totalFilled: number): Set<num
     indices[i] = indices[j];
     indices[j] = tmp;
   }
+  for (const pos of indices) {
+    if (taken.size >= Math.min(total, baselineCount + serverBooked.length)) break;
+    taken.add(pos);
+  }
 
-  return new Set(indices.slice(0, count));
+  return taken;
 }
 
 export function ActionSheetModal({
@@ -85,15 +104,17 @@ export function ActionSheetModal({
   depositCoins,
   winningCoins,
   supportWhatsapp,
+  bookedSeats = {},
   getFilledSlots,
   onClose,
   onOpenAddCoins,
   onJoinMatch,
   onSubmitDeposit,
   onRedeemCoins,
+  onSubmitBugReport,
   onSaveProfile,
 }: ActionSheetModalProps) {
-  const [via, setVia] = useState('UPI');
+  const [via, setVia] = useState('');
   const [amt, setAmt] = useState('');
   const [upi, setUpi] = useState('');
   const [ign, setIgn] = useState(user.ign);
@@ -127,13 +148,15 @@ export function ActionSheetModal({
   const [submittedUtr, setSubmittedUtr] = useState<string | null>(null);
   const [bugCategory, setBugCategory] = useState('Match / Room');
   const [bugDetails, setBugDetails] = useState('');
+  const [bugSubmitting, setBugSubmitting] = useState(false);
+  const [bugReportId, setBugReportId] = useState<string | null>(null);
   const [bugSubmitted, setBugSubmitted] = useState(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
     setErr('');
-    setAmt(modal?.type === 'addCoins' ? '500' : '');
-    setVia('UPI');
+    setAmt('');
+    setVia('');
     setUpi('');
     setSelectedPosition(null);
     setIsJoining(false);
@@ -144,6 +167,8 @@ export function ActionSheetModal({
     setSubmittedUtr(null);
     setBugCategory('Match / Room');
     setBugDetails('');
+    setBugSubmitting(false);
+    setBugReportId(null);
     setBugSubmitted(false);
     setIgn(user.ign);
     setUid(user.uid);
@@ -163,11 +188,12 @@ export function ActionSheetModal({
 
   const joinMatchObj = modal?.type === 'join' ? modal.match : null;
   const filledCount = joinMatchObj ? getFilledSlots(joinMatchObj) : 0;
+  const serverBookedForMatch = joinMatchObj ? bookedSeats[joinMatchObj.id] : undefined;
 
   const takenPositions = useMemo(() => {
     if (!joinMatchObj) return new Set<number>();
-    return getTakenPositions(joinMatchObj, filledCount);
-  }, [joinMatchObj, filledCount]);
+    return getTakenPositions(joinMatchObj, serverBookedForMatch ?? []);
+  }, [joinMatchObj, serverBookedForMatch]);
 
   if (!modal) return null;
 
@@ -199,6 +225,7 @@ export function ActionSheetModal({
     return (
       <>
       <div
+        key="sheet-join"
         className="fixed inset-0 z-50 bg-[#050507] text-white flex flex-col"
         role="dialog"
         aria-modal="true"
@@ -398,6 +425,190 @@ export function ActionSheetModal({
     );
   }
 
+  // Full-Screen QR Payment & Submitted UTR Receipt for Deposit Coins
+  if (modal.type === 'addCoins' && (showQr || submittedUtr)) {
+    const parsedAmt = Number(amt) || 0;
+
+    const handleConfirmQrPayment = async (utr: string) => {
+      return onSubmitDeposit(parsedAmt, payMethod, utr);
+    };
+
+    const receiptOverlay = (
+      <AnimatePresence>
+        {confirmingReceipt && (
+          <PaymentConfirmedOverlay
+            key={
+              confirmingReceipt.kind === 'deposit'
+                ? `deposit-confirmed-${confirmingReceipt.utr}`
+                : `withdraw-confirmed-${confirmingReceipt.amount}-${confirmingReceipt.destination}`
+            }
+            amount={confirmingReceipt.amount}
+            title={
+              confirmingReceipt.kind === 'deposit'
+                ? 'Payment Confirmed'
+                : 'Withdrawal Confirmed'
+            }
+            metaText={
+              confirmingReceipt.kind === 'deposit'
+                ? `${confirmingReceipt.payMethod} · UTR ${confirmingReceipt.utr}`
+                : `${confirmingReceipt.via} · ${confirmingReceipt.destination}`
+            }
+            subtitle={
+              confirmingReceipt.kind === 'deposit'
+                ? 'Verification ke liye submit ho gaya hai'
+                : 'Payout request processing ke liye submit ho gayi hai'
+            }
+            onDone={() => {
+              if (confirmingReceipt.kind === 'deposit') {
+                const confirmedUtr = confirmingReceipt.utr;
+                setConfirmingReceipt(null);
+                setSubmittedUtr(confirmedUtr);
+              } else {
+                setConfirmingReceipt(null);
+                onClose();
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
+    );
+
+    if (submittedUtr) {
+      return (
+        <>
+          <div
+            key="sheet-addcoins-receipt"
+            role="dialog"
+            aria-modal="true"
+            aria-label="UTR Request Submitted"
+            className="fixed inset-0 z-50 bg-[#050507] text-white flex flex-col"
+          >
+            <header className="sticky top-0 z-20 h-14 bg-[#050507]/98 md:bg-[#050507]/95 md:backdrop-blur-md border-b border-[#261C3B] shrink-0">
+              <div className="max-w-lg mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+                <h2 className="font-[family-name:var(--font-display)] text-lg sm:text-xl font-extrabold tracking-wide uppercase truncate text-white">
+                  Request Submitted
+                </h2>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Band karein"
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-[#A49EBD] hover:text-white hover:bg-[#261C3B]/60 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <div className="bg-[#9333EA] text-white border-b border-[#A855F7]/60 shadow-[0_4px_24px_rgba(147,51,234,0.35)] shrink-0">
+              <div className="max-w-lg mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4">
+                <span className="text-sm font-bold tracking-wide">
+                  Pending Verification
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-[family-name:var(--font-mono)] text-xs font-bold tabular-nums text-white">
+                  <CoinIcon className="w-4 h-4" />
+                  <span>{parsedAmt.toLocaleString('en-IN')} Coins</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              <div className="max-w-lg mx-auto w-full px-4 sm:px-6 py-6">
+                <div className="rounded-3xl bg-[#07060B] border border-[#A855F7]/50 p-5 sm:p-6 text-center space-y-4">
+                  <div className="w-14 h-14 rounded-2xl bg-[#9333EA]/20 border border-[#A855F7]/60 flex items-center justify-center mx-auto">
+                    <Clock className="w-7 h-7 text-[#C084FC]" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#C084FC]">
+                      Pending Admin Verification
+                    </p>
+                    <h3 className="font-[family-name:var(--font-display)] text-2xl font-extrabold text-white">
+                      UTR Request Submit Ho Gayi
+                    </h3>
+                  </div>
+
+                  <div className="rounded-xl bg-[#0D0B14] border border-[#261C3B] p-4 text-left space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#C084FC]">
+                      Deposit Rules
+                    </p>
+                    <ul className="space-y-1.5 text-xs text-[#A49EBD] leading-relaxed">
+                      <li>
+                        <span className="text-white font-semibold">1.</span> UTR verify hone par 5–15 min me Coins add ho jayenge.
+                      </li>
+                      <li>
+                        <span className="text-white font-semibold">2.</span> Agar <span className="text-white font-semibold">1 hour</span> me coin add nahi hua, toh <span className="text-[#C084FC] font-bold">20 Bonus Coins</span> extra milenge.
+                      </li>
+                      <li>
+                        <span className="text-white font-semibold">3.</span> Galat ya duplicate UTR dene par request reject hogi; issue hone par WhatsApp Support me screenshot bhejein.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-xl bg-[#0D0B14] border border-[#261C3B] p-4 space-y-2.5 text-xs text-left">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A49EBD]">Deposit Amount</span>
+                      <span className="font-[family-name:var(--font-mono)] font-bold text-[#C084FC] tabular-nums inline-flex items-center gap-1">
+                        <CoinIcon className="w-3.5 h-3.5" />
+                        <span>{parsedAmt.toLocaleString('en-IN')} Coins (₹{parsedAmt.toLocaleString('en-IN')})</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A49EBD]">Payment App</span>
+                      <span className="font-bold text-white">{payMethod}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A49EBD]">UTR Number</span>
+                      <span className="font-[family-name:var(--font-mono)] font-bold text-white tabular-nums">
+                        {submittedUtr}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#A49EBD]">Status</span>
+                      <span className="font-bold text-[#C084FC]">Pending Verification</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <footer className="sticky bottom-0 z-20 bg-[#050507]/98 md:bg-[#050507]/95 md:backdrop-blur-md border-t border-[#261C3B] px-4 py-3.5 shrink-0">
+              <div className="max-w-lg mx-auto">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-full min-h-[48px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] text-white font-extrabold text-sm transition-colors cursor-pointer shadow-[0_0_24px_rgba(147,51,234,0.45)]"
+                >
+                  Done
+                </button>
+              </div>
+            </footer>
+          </div>
+          {receiptOverlay}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <QrPaymentStep
+          key="sheet-addcoins-qr"
+          amount={parsedAmt}
+          payMethod={payMethod}
+          onBack={() => setShowQr(false)}
+          onConfirmPaid={handleConfirmQrPayment}
+          onConfirmedDone={(utr) =>
+            setConfirmingReceipt({
+              kind: 'deposit',
+              amount: parsedAmt,
+              payMethod,
+              utr,
+            })
+          }
+        />
+        {receiptOverlay}
+      </>
+    );
+  }
+
   const titles: Record<Exclude<NonNullable<ActiveModal>['type'], 'join'>, string> = {
     addCoins: 'Deposit Gamer Adda Coins',
     redeem: 'Withdrawal',
@@ -409,14 +620,15 @@ export function ActionSheetModal({
   return (
     <>
       <div
+        key={`sheet-modal-${modal.type}`}
         className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/82 md:backdrop-blur-xs p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={titles[modal.type]}
-      onClick={onClose}
-    >
+        role="dialog"
+        aria-modal="true"
+        aria-label={titles[modal.type]}
+        onClick={onClose}
+      >
       <div
-        className="w-full sm:max-w-md bg-[#0D0B14] border-t-2 border-[#A855F7] sm:border sm:border-[#261C3B] sm:border-t-2 sm:border-t-[#A855F7] rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 max-h-[88vh] overflow-y-auto shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+        className="isolate w-full sm:max-w-md bg-[#0D0B14] border-t-2 border-[#A855F7] sm:border sm:border-[#261C3B] sm:border-t-2 sm:border-t-[#A855F7] rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 max-h-[88vh] overflow-y-auto shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile grab handle */}
@@ -455,98 +667,6 @@ export function ActionSheetModal({
             setErr('');
             setShowQr(true);
           };
-
-          const handleConfirmQrPayment = async (utr: string) => {
-            return onSubmitDeposit(parsedAmt, payMethod, utr);
-          };
-
-          if (submittedUtr) {
-            return (
-              <div className="space-y-4">
-                <div className="rounded-2xl bg-[#07060B] border border-[#A855F7]/50 p-5 text-center space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-[#9333EA]/20 border border-[#A855F7]/60 flex items-center justify-center mx-auto">
-                    <Clock className="w-6 h-6 text-[#C084FC]" aria-hidden="true" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[#C084FC]">
-                      Pending Admin Verification
-                    </p>
-                    <h3 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white">
-                      UTR Request Submit Ho Gayi
-                    </h3>
-                  </div>
-
-                  <div className="rounded-xl bg-[#0D0B14] border border-[#261C3B] p-3.5 text-left space-y-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#C084FC]">
-                      Deposit Rules
-                    </p>
-                    <ul className="space-y-1.5 text-xs text-[#A49EBD] leading-relaxed">
-                      <li>
-                        <span className="text-white font-semibold">1.</span> UTR verify hone par 5–15 min me Coins add ho jayenge.
-                      </li>
-                      <li>
-                        <span className="text-white font-semibold">2.</span> Agar <span className="text-white font-semibold">30 min</span> me coin add nahi hua, toh <span className="text-[#C084FC] font-bold">20 Bonus Coins</span> extra milenge.
-                      </li>
-                      <li>
-                        <span className="text-white font-semibold">3.</span> Galat ya duplicate UTR dene par request reject hogi; issue hone par WhatsApp Support me screenshot bhejein.
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div className="rounded-xl bg-[#0D0B14] border border-[#261C3B] p-3.5 space-y-2 text-xs text-left">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#A49EBD]">Deposit Amount</span>
-                      <span className="font-[family-name:var(--font-mono)] font-bold text-[#C084FC] tabular-nums inline-flex items-center gap-1">
-                        <CoinIcon className="w-3.5 h-3.5" />
-                        <span>{parsedAmt.toLocaleString('en-IN')} Coins (₹{parsedAmt.toLocaleString('en-IN')})</span>
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#A49EBD]">Payment App</span>
-                      <span className="font-bold text-white">{payMethod}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#A49EBD]">UTR Number</span>
-                      <span className="font-[family-name:var(--font-mono)] font-bold text-white tabular-nums">
-                        {submittedUtr}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#A49EBD]">Status</span>
-                      <span className="font-bold text-[#C084FC]">Pending Verification</span>
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="w-full min-h-[46px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] text-white font-bold text-sm transition-colors cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            );
-          }
-
-          if (showQr) {
-            return (
-              <QrPaymentStep
-                amount={parsedAmt}
-                payMethod={payMethod}
-                onBack={() => setShowQr(false)}
-                onConfirmPaid={handleConfirmQrPayment}
-                onConfirmedDone={(utr) =>
-                  setConfirmingReceipt({
-                    kind: 'deposit',
-                    amount: parsedAmt,
-                    payMethod,
-                    utr,
-                  })
-                }
-              />
-            );
-          }
 
           return (
             <div className="space-y-4">
@@ -607,8 +727,8 @@ export function ActionSheetModal({
                       setAmt(e.target.value.replace(/\D/g, '').slice(0, 5));
                       if (err) setErr('');
                     }}
-                    placeholder="500"
-                    className="w-full min-h-[46px] bg-transparent text-base font-bold text-white font-[family-name:var(--font-mono)] tabular-nums focus:outline-none"
+                    placeholder="Enter coins"
+                    className="w-full min-h-[46px] bg-transparent text-base font-bold text-white placeholder:text-[#A49EBD]/75 placeholder:font-[family-name:var(--font-sans)] placeholder:font-medium placeholder:text-sm font-[family-name:var(--font-mono)] tabular-nums focus:outline-none"
                   />
                   <span className="font-[family-name:var(--font-mono)] text-xs font-bold text-[#C084FC] shrink-0 tabular-nums">
                     ₹{(parsedAmt || 0).toLocaleString('en-IN')}
@@ -624,9 +744,9 @@ export function ActionSheetModal({
                         type="button"
                         aria-pressed={isChipActive}
                         onClick={() => handleSelectPreset(chip)}
-                        className={`rounded-xl border py-2.5 px-2 flex flex-col items-center gap-1 transition-all cursor-pointer tabular-nums ${
+                        className={`rounded-xl border py-2.5 px-2 flex flex-col items-center gap-1 transition-colors cursor-pointer tabular-nums ${
                           isChipActive
-                            ? 'bg-[#9333EA]/20 border-[#A855F7] text-white shadow-[0_0_16px_rgba(168,85,247,0.28)]'
+                            ? 'bg-[#24123A] border-[#A855F7] text-white'
                             : 'bg-[#07060B] border-[#261C3B] hover:border-[#A855F7]/70 text-white'
                         }`}
                       >
@@ -637,39 +757,6 @@ export function ActionSheetModal({
                         <span className="font-[family-name:var(--font-mono)] text-[10px] font-bold text-[#C084FC]">
                           ₹{chip}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Payment Channel Selector */}
-              <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-[#A49EBD]">
-                  Payment Mode
-                </span>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'GPay', Icon: Sparkles },
-                      { id: 'PhonePe', Icon: Smartphone },
-                      { id: 'FamPay', Icon: Wallet },
-                    ] as const
-                  ).map(({ id, Icon }) => {
-                    const active = payMethod === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setPayMethod(id)}
-                        className={`min-h-[40px] rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#9333EA]/20 border-[#A855F7] text-white'
-                            : 'bg-[#07060B] border-[#261C3B] text-[#A49EBD] hover:text-white'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 text-[#C084FC]" aria-hidden="true" />
-                        <span>{id}</span>
                       </button>
                     );
                   })}
@@ -899,16 +986,22 @@ export function ActionSheetModal({
               )}
 
               {(() => {
+                const isMethodSelected = via === 'UPI' || via === 'Redeem Code';
                 const trimmedUpi = upi.trim();
-                const isUpiValid = via !== 'UPI' || /^[\w.-]+@\w+$/.test(trimmedUpi);
+                const isUpiValid =
+                  via !== 'UPI' ||
+                  (trimmedUpi.length <= 80 &&
+                    /^[a-zA-Z0-9._-]{2,60}@[a-zA-Z]{2,20}$/.test(trimmedUpi));
                 const isAmountValid =
                   Number.isInteger(parsedWithdraw) &&
                   parsedWithdraw >= 100 &&
                   parsedWithdraw <= winningCoins;
-                const isWithdrawReady = isUpiValid && isAmountValid;
+                const isWithdrawReady = isMethodSelected && isUpiValid && isAmountValid;
 
                 const handleInvalidWithdrawSwipe = () => {
-                  if (via === 'UPI' && !isUpiValid) {
+                  if (!isMethodSelected) {
+                    setErr('Pehle payout method select karein.');
+                  } else if (via === 'UPI' && !isUpiValid) {
                     setErr('Enter a valid UPI ID (e.g. name@upi).');
                   } else if (!Number.isInteger(parsedWithdraw) || parsedWithdraw < 100) {
                     setErr('Minimum withdrawal is 100 Winning Coins.');
@@ -933,7 +1026,9 @@ export function ActionSheetModal({
                   <SwipeToConfirmPayment
                     ready={isWithdrawReady}
                     idleLabel={
-                      !isUpiValid
+                      !isMethodSelected
+                        ? 'Select Payout Method'
+                        : !isUpiValid
                         ? 'Add UPI ID to Withdraw'
                         : parsedWithdraw > 0
                         ? `Swipe to Withdraw ₹${parsedWithdraw.toLocaleString('en-IN')}`
@@ -945,13 +1040,19 @@ export function ActionSheetModal({
                         : 'Release to Withdraw'
                     }
                     notReadyDragLabel={
-                      !isUpiValid ? 'Enter Valid UPI ID' : 'Min 100 Winning Coins'
+                      !isMethodSelected
+                        ? 'Select Payout Method'
+                        : !isUpiValid
+                        ? 'Enter Valid UPI ID'
+                        : 'Min 100 Winning Coins'
                     }
                     verifyingLabel="Confirming Withdrawal..."
                     confirmedLabel="Withdrawal Confirmed"
                     readyHint="Swipe right to confirm withdrawal"
                     notReadyHint={
-                      !isUpiValid
+                      !isMethodSelected
+                        ? 'Select Instant UPI or Gift Voucher above'
+                        : !isUpiValid
                         ? 'Enter your UPI ID above to continue'
                         : winningCoins < 100
                         ? 'Minimum 100 Winning Coins required'
@@ -1033,16 +1134,14 @@ export function ActionSheetModal({
             </div>
             <div className="space-y-1.5">
               <label htmlFor="edit-phone" className="block text-xs text-[#A49EBD]">
-                Mobile number
+                Registered Mobile number
               </label>
               <input
                 id="edit-phone"
                 type="text"
-                inputMode="numeric"
-                maxLength={10}
+                readOnly
                 value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                className="w-full min-h-[46px] bg-[#07060B] border border-[#261C3B] rounded-xl px-3.5 text-sm text-white font-[family-name:var(--font-mono)] tabular-nums"
+                className="w-full min-h-[46px] bg-[#07060B]/60 border border-[#261C3B] rounded-xl px-3.5 text-sm text-[#A49EBD] font-[family-name:var(--font-mono)] tabular-nums cursor-not-allowed"
               />
             </div>
 
@@ -1135,14 +1234,22 @@ export function ActionSheetModal({
                   </div>
                   <div className="space-y-1">
                     <h3 className="font-[family-name:var(--font-display)] text-xl font-extrabold text-white">
-                      Bug Report Ready
+                      Bug Report Saved
                     </h3>
                     <p className="text-xs text-[#A49EBD] leading-relaxed">
-                      Shukriya! Aapka report note kar liya gaya hai. Jaldi fix ke liye WhatsApp par
-                      bhej dein.
+                      Shukriya! Aapka report server par save ho gaya hai. Jaldi fix ke liye WhatsApp
+                      par bhi bhej sakte hain.
                     </p>
                   </div>
                   <div className="rounded-xl bg-[#0D0B14] border border-[#261C3B] p-3 text-left space-y-1.5 text-xs">
+                    {bugReportId && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#A49EBD]">Ticket ID</span>
+                        <span className="font-[family-name:var(--font-mono)] font-bold text-white tabular-nums select-all">
+                          {bugReportId}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#A49EBD]">Category</span>
                       <span className="font-bold text-[#C084FC]">{bugCategory}</span>
@@ -1245,17 +1352,26 @@ export function ActionSheetModal({
 
               <button
                 type="button"
-                onClick={() => {
+                disabled={bugSubmitting}
+                onClick={async () => {
                   if (trimmedDetails.length < 10) {
                     setErr('Kam se kam 10 characters me bug ki detail likhein.');
                     return;
                   }
                   setErr('');
+                  setBugSubmitting(true);
+                  const res = await onSubmitBugReport(bugCategory, trimmedDetails);
+                  setBugSubmitting(false);
+                  if (!res.ok) {
+                    setErr(res.err || 'Bug report save nahi ho paya.');
+                    return;
+                  }
+                  setBugReportId(res.reportId ?? null);
                   setBugSubmitted(true);
                 }}
-                className="w-full min-h-[46px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] text-white font-bold text-sm transition-colors cursor-pointer"
+                className="w-full min-h-[46px] rounded-xl bg-[#9333EA] hover:bg-[#A855F7] disabled:opacity-60 text-white font-bold text-sm transition-colors cursor-pointer"
               >
-                Submit Bug Report
+                {bugSubmitting ? 'Saving Report...' : 'Submit Bug Report'}
               </button>
             </div>
           );

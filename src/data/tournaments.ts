@@ -486,6 +486,7 @@ export function computePlayerStatsAndLeaderboard(params: {
     .filter(
       (tx) =>
         tx.kind === 'Debit' &&
+        tx.status !== 'Rejected' &&
         tx.coinBucket === 'Winning' &&
         (tx.text.startsWith('Withdrawal') || tx.text.startsWith('Redeem'))
     )
