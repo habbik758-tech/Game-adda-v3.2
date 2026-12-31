@@ -72,6 +72,7 @@ export interface DepositRequest {
 }
 
 export interface LeaderboardEntry {
+  id?: string;
   name: string;
   kills: number;
   wonCoins: number;

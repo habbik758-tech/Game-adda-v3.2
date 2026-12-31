@@ -396,6 +396,7 @@ export function useBattleZoneState() {
 
   return {
     user,
+    sessionToken,
     coins: totalCoins,
     depositCoins,
     winningCoins,

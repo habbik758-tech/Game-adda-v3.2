@@ -43,6 +43,7 @@ const NAV_ITEMS: { id: NavTab; label: string; Icon: typeof Gamepad2 }[] = [
 export default function App() {
   const {
     user,
+    sessionToken,
     coins,
     depositCoins,
     winningCoins,
@@ -347,6 +348,7 @@ export default function App() {
         {activeTab === 'Ranks' && (
           <RanksView
             user={user}
+            sessionToken={sessionToken}
             avatarUrl={avatarUrl}
             matches={matches}
             joinedIds={joinedIds}

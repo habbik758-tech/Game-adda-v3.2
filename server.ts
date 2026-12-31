@@ -244,261 +244,15 @@ const SERVER_SECRET = process.env.FORM_TOKEN_SECRET || crypto.randomBytes(32).to
 const usedFormTokens = new Map<string, number>();
 const usedChallengeTokens = new Map<string, number>();
 
-// Server-side matches store (room & pass live strictly on the server!)
-function createServerMatches(now: number = Date.now()): ServerMatch[] {
-  const firstUpcomingSlot =
-    Math.ceil((now + 11 * MINUTE_MS) / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
-  const liveSlot = Math.floor(now / QUARTER_HOUR_MS) * QUARTER_HOUR_MS;
-
-  return [
-    {
-      id: 'm1',
-      code: '#583',
-      title: 'Friday Night Squad',
-      mode: 'Squad',
-      map: 'Bermuda',
-      prizeCoins: 20000,
-      coins: 500,
-      perKillCoins: 200,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 6000 },
-        { rank: '#2 Runner-up', coins: 3000 },
-        { rank: '#3 Position', coins: 1500 },
-      ],
-      at: firstUpcomingSlot,
-      slots: 48,
-      filled: 36,
-      room: '84521973',
-      pass: 'GA77',
-    },
-    {
-      id: 'm8',
-      code: '#247',
-      title: 'Quick Solo 15',
-      mode: 'Solo',
-      map: 'Bermuda',
-      prizeCoins: 50,
-      coins: 15,
-      perKillCoins: 5,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 25 },
-        { rank: '#2 Runner-up', coins: 15 },
-        { rank: '#3 Position', coins: 10 },
-      ],
-      at: firstUpcomingSlot + 15 * MINUTE_MS,
-      slots: 48,
-      filled: 14,
-      room: '61940281',
-      pass: 'QS15',
-    },
-    {
-      id: 'm2',
-      code: '#914',
-      title: 'Solo Rush',
-      mode: 'Solo',
-      map: 'Purgatory',
-      prizeCoins: 8000,
-      coins: 200,
-      perKillCoins: 100,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 2500 },
-        { rank: '#2 Runner-up', coins: 1200 },
-        { rank: '#3 Position', coins: 600 },
-      ],
-      at: firstUpcomingSlot + 30 * MINUTE_MS,
-      slots: 48,
-      filled: 21,
-      room: '55210846',
-      pass: 'SR19',
-    },
-    {
-      id: 'm3',
-      code: '#368',
-      title: 'Duo Domination',
-      mode: 'Duo',
-      map: 'Kalahari',
-      prizeCoins: 12000,
-      coins: 400,
-      perKillCoins: 150,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 4000 },
-        { rank: '#2 Runner-up', coins: 2000 },
-        { rank: '#3 Position', coins: 1000 },
-      ],
-      at: firstUpcomingSlot + 60 * MINUTE_MS,
-      slots: 48,
-      filled: 48,
-      room: '33019284',
-      pass: 'DD42',
-    },
-    {
-      id: 'm4',
-      code: '#729',
-      title: 'Clash Squad 4v4',
-      mode: 'Clash Squad',
-      map: 'Alpine',
-      prizeCoins: 5000,
-      coins: 300,
-      perKillCoins: 0,
-      rankPrizes: [{ rank: '#1 Winner Team', coins: 5000 }],
-      at: firstUpcomingSlot + 90 * MINUTE_MS,
-      slots: 8,
-      filled: 3,
-      room: '90871234',
-      pass: 'CS88',
-    },
-    {
-      id: 'm5',
-      code: '#492',
-      title: 'Sunday Solo Cup',
-      mode: 'Solo',
-      map: 'Bermuda',
-      prizeCoins: 15000,
-      coins: 250,
-      perKillCoins: 150,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 5000 },
-        { rank: '#2 Runner-up', coins: 2500 },
-        { rank: '#3 Position', coins: 1200 },
-      ],
-      at: liveSlot,
-      slots: 48,
-      filled: 48,
-    },
-    {
-      id: 'm6',
-      code: '#835',
-      title: 'Squad Showdown',
-      mode: 'Squad',
-      map: 'Nexterra',
-      prizeCoins: 30000,
-      coins: 600,
-      perKillCoins: 250,
-      rankPrizes: [
-        { rank: '#1 Booyah', coins: 10000 },
-        { rank: '#2 Runner-up', coins: 5000 },
-        { rank: '#3 Position', coins: 2500 },
-      ],
-      at: liveSlot - 30 * MINUTE_MS,
-      slots: 48,
-      filled: 48,
-      winner: 'Team VIPER',
-      kills: 17,
-    },
-    {
-      id: 'm7',
-      code: '#617',
-      title: 'Clash Night',
-      mode: 'Clash Squad',
-      map: 'Kalahari',
-      prizeCoins: 4000,
-      coins: 250,
-      perKillCoins: 0,
-      rankPrizes: [{ rank: '#1 Winner Team', coins: 4000 }],
-      at: liveSlot - 60 * MINUTE_MS,
-      slots: 8,
-      filled: 8,
-      winner: 'RAGE x4',
-      kills: 12,
-    },
-  ];
+// Server-side matches store (starts fresh; admin creates real matches)
+function createServerMatches(): ServerMatch[] {
+  return [];
 }
 
 let serverMatches: ServerMatch[] = createServerMatches();
 
-const UPCOMING_TEMPLATES: Array<
-  Pick<
-    ServerMatch,
-    'title' | 'mode' | 'map' | 'prizeCoins' | 'coins' | 'perKillCoins' | 'rankPrizes' | 'slots' | 'filled'
-  >
-> = [
-  {
-    title: 'Quick Solo 15',
-    mode: 'Solo',
-    map: 'Bermuda',
-    prizeCoins: 50,
-    coins: 15,
-    perKillCoins: 5,
-    rankPrizes: [
-      { rank: '#1 Booyah', coins: 25 },
-      { rank: '#2 Runner-up', coins: 15 },
-      { rank: '#3 Position', coins: 10 },
-    ],
-    slots: 48,
-    filled: 12,
-  },
-  {
-    title: 'Evening Squad Battle',
-    mode: 'Squad',
-    map: 'Purgatory',
-    prizeCoins: 20000,
-    coins: 500,
-    perKillCoins: 200,
-    rankPrizes: [
-      { rank: '#1 Booyah', coins: 6000 },
-      { rank: '#2 Runner-up', coins: 3000 },
-      { rank: '#3 Position', coins: 1500 },
-    ],
-    slots: 48,
-    filled: 28,
-  },
-  {
-    title: 'Duo Strike',
-    mode: 'Duo',
-    map: 'Kalahari',
-    prizeCoins: 10000,
-    coins: 300,
-    perKillCoins: 120,
-    rankPrizes: [
-      { rank: '#1 Booyah', coins: 3500 },
-      { rank: '#2 Runner-up', coins: 1800 },
-      { rank: '#3 Position', coins: 900 },
-    ],
-    slots: 48,
-    filled: 19,
-  },
-  {
-    title: 'Clash Squad Arena',
-    mode: 'Clash Squad',
-    map: 'Alpine',
-    prizeCoins: 5000,
-    coins: 250,
-    perKillCoins: 0,
-    rankPrizes: [{ rank: '#1 Winner Team', coins: 5000 }],
-    slots: 8,
-    filled: 4,
-  },
-];
-
-const EXTRA_CODES = ['#318', '#642', '#785', '#429', '#853', '#294', '#571', '#936'];
-
-function ensureServerUpcomingMatches(now: number) {
-  const upcomingCount = serverMatches.filter((m) => !m.winner && m.at > now).length;
-  if (upcomingCount >= 3) return;
-  const latestAt = Math.max(now, ...serverMatches.map((m) => m.at));
-  let nextSlot =
-    Math.ceil(Math.max(now + 11 * MINUTE_MS, latestAt + HALF_HOUR_MS) / HALF_HOUR_MS) *
-    HALF_HOUR_MS;
-  let seq = serverMatches.length;
-  let added = 0;
-  while (upcomingCount + added < 4) {
-    const tpl = UPCOMING_TEMPLATES[seq % UPCOMING_TEMPLATES.length];
-    const code = EXTRA_CODES[seq % EXTRA_CODES.length];
-    const id = `m-auto-${nextSlot}`;
-    if (!serverMatches.some((m) => m.id === id)) {
-      serverMatches.push({
-        id,
-        code,
-        ...tpl,
-        at: nextSlot,
-        room: String(crypto.randomInt(10000000, 99999999)),
-        pass: `GA${crypto.randomInt(10, 99)}`,
-      });
-      added += 1;
-    }
-    nextSlot += HALF_HOUR_MS;
-    seq += 1;
-  }
+function ensureServerUpcomingMatches(_now: number) {
+  // Demo auto-generation disabled so matches remain strictly fresh until created by admin.
 }
 
 function createFreshWallet(): UserWalletState {
@@ -512,28 +266,8 @@ function createFreshWallet(): UserWalletState {
   };
 }
 
-function seedDemoWallet(phone: string): UserWalletState {
-  const nowMs = Date.now();
-  const wallet: UserWalletState = {
-    depositCoins: 0,
-    winningCoins: 500,
-    joinedIds: { m6: true },
-    joinedPositions: { m6: 24 },
-    transactions: [
-      {
-        id: `tx-prize-${nowMs}`,
-        kind: 'Credit',
-        text: 'Prize: Squad Showdown',
-        amt: '+500 Coins',
-        status: 'Success',
-        createdAt: nowMs - 15 * MINUTE_MS,
-        coinBucket: 'Winning',
-        amountCoins: 500,
-        ownerPhone: phone,
-      },
-    ],
-    depositRequests: [],
-  };
+function seedFreshDemoWallet(phone: string): UserWalletState {
+  const wallet = createFreshWallet();
   userWallets.set(phone, wallet);
   return wallet;
 }
@@ -586,14 +320,6 @@ function sanitizeMatchesForUser(wallet: UserWalletState, phone: string): ServerM
         userRank: savedResult.rank,
         userKills: savedResult.kills,
         userWonCoins: savedResult.wonCoins,
-      };
-    }
-    if (isJoined && phone === DEMO_PHONE && m.id === 'm6') {
-      return {
-        ...publicMatch,
-        userRank: userRank ?? 4,
-        userKills: userKills ?? 2,
-        userWonCoins: userWonCoins ?? 500,
       };
     }
     if (isJoined && (userRank !== undefined || userKills !== undefined || userWonCoins !== undefined)) {
@@ -1651,7 +1377,7 @@ async function startServer() {
       registeredUids.set('2847561930', demoPhone);
     }
     if (!userWallets.has(demoPhone)) {
-      seedDemoWallet(demoPhone);
+      seedFreshDemoWallet(demoPhone);
     }
     const sessionToken = issueSession(userSessions, demoPhone, 'user', USER_SESSION_TTL_MS);
     setUserSessionCookie(req, res, sessionToken);
@@ -1677,6 +1403,74 @@ async function startServer() {
     if (!session) return;
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(buildUserStatePayload(session.phone));
+  });
+
+  app.get('/api/leaderboard', (req, res) => {
+    const session = requireUserSession(req, res);
+    if (!session) return;
+    const limit = checkRateLimit(ipTokenHits, `lb:${session.phone}`, 90, WINDOW_10_MIN);
+    if (limit.limited) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many leaderboard requests. Please wait a moment.' });
+    }
+
+    const entries: Array<{
+      id: string;
+      name: string;
+      kills: number;
+      wonCoins: number;
+      isCurrentUser: boolean;
+    }> = [];
+
+    for (const [phone, profile] of registrations.entries()) {
+      const wallet = userWallets.get(phone);
+      const resultsMap = userMatchResults.get(phone);
+      let kills = 0;
+      let matchWonCoins = 0;
+      if (resultsMap) {
+        for (const r of resultsMap.values()) {
+          kills += Math.max(0, r.kills || 0);
+          matchWonCoins += Math.max(0, r.wonCoins || 0);
+        }
+      }
+      const winningCoins = wallet ? Math.max(0, wallet.winningCoins || 0) : 0;
+      const redeemedWinning = wallet
+        ? wallet.transactions
+            .filter(
+              (tx) =>
+                tx.kind === 'Debit' &&
+                tx.status !== 'Rejected' &&
+                tx.coinBucket === 'Winning' &&
+                (tx.text.startsWith('Withdrawal') || tx.text.startsWith('Redeem'))
+            )
+            .reduce((sum, tx) => sum + Math.max(0, tx.amountCoins || Number(tx.amt.replace(/[^\d]/g, '')) || 0), 0)
+        : 0;
+      const wonCoins = Math.max(matchWonCoins, winningCoins + redeemedWinning);
+      if (wonCoins <= 0) continue;
+
+      entries.push({
+        id: sha256Hex(`lb:${phone}`).slice(0, 12),
+        name: (profile.gameName || profile.ign || 'Player').slice(0, 32),
+        kills,
+        wonCoins,
+        isCurrentUser: phone === session.phone,
+      });
+    }
+
+    entries.sort((a, b) => {
+      if (b.wonCoins !== a.wonCoins) return b.wonCoins - a.wonCoins;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      if (a.isCurrentUser !== b.isCurrentUser) return a.isCurrentUser ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const myIndex = entries.findIndex((entry) => entry.isCurrentUser);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: true,
+      playerRank: myIndex >= 0 ? myIndex + 1 : 0,
+      leaderboard: entries.slice(0, 50),
+    });
   });
 
   app.post('/api/profile', (req, res) => {
